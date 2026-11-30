@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Task-aware BRT 树布局实验</title>
-    <link rel="stylesheet" href="./style.css?v=cfea7c1a" />
+    <link rel="stylesheet" href="./style.css?v=cec23cc5" />
   </head>
   <body>
     <header class="page-header">
@@ -16,6 +16,16 @@
         <div class="tree-card">
           <h2>Task-aware BRT</h2>
           <p id="aware-description">根据任务调整排序与对齐</p>
+          <div id="tree-legend" role="group" aria-labelledby="legend-label">
+            <strong id="legend-label">颜色图例</strong>
+            <ul></ul>
+          </div>
+          <template id="legend-symbol">
+            <svg viewBox="0 0 28 18" aria-hidden="true" focusable="false">
+              <path d="M1 9 H9 M19 9 H27"></path>
+              <g><circle cx="14" cy="9" r="5"></circle></g>
+            </svg>
+          </template>
           <svg id="aware-tree" role="img" aria-label="任务感知 BRT 树布局"></svg>
           <p id="aware-metrics" class="metrics"></p>
         </div>
@@ -105,6 +115,6 @@
       </aside>
     </main>
     <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
-    <script type="module" src="./main.js?v=6d282403"></script>
+    <script type="module" src="./main.js?v=1aeb105b"></script>
   </body>
 </html>

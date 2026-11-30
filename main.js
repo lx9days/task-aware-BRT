@@ -1,3 +1,4 @@
+import { renderTreeLegend } from "./treeLegend.js";
 import { createPatternControls, isPatternMode } from "./patternControls.js";
 import { createPathControls, isPathMode, showPathAnalysis } from "./pathControls.js?v=20d4827c";
 import { compareGroupColors } from "./comparisonDiff.js";
@@ -35,6 +36,7 @@ const pathControls = createPathControls({
   onEdit() {
     pathHighlight = null;
     elements["selection-note"].textContent = "路径端点已更新，等待运行。";
+    updateLegend();
     redrawCanvas();
   },
   onRun(paths) { runTask({ paths }); }
@@ -45,6 +47,7 @@ const patternControls = createPatternControls({
   onEdit() {
     patternHighlight = null;
     elements["selection-note"].textContent = "条件已更新，等待运行。";
+    updateLegend();
     redrawCanvas();
   },
   onRun(patternOptions) { runTask({ patternOptions }); },
@@ -268,7 +271,13 @@ function subtreesOverlap(a, b) {
   return aStart <= bEnd && bStart <= aEnd;
 }
 
+function updateLegend() {
+  const highlight = patternHighlight ?? pathHighlight ?? comparisonHighlight;
+  renderTreeLegend(state.mode, highlight, !highlight && highlightedNodes().size > 0);
+}
+
 function updateControls() {
+  updateLegend();
   const { mode, compareRoots } = state;
   const count = compareRoots.length;
   const selected = compareRoots.filter(Boolean);

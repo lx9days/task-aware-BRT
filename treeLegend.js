@@ -1,0 +1,77 @@
+const draftLabels = {
+  compare: "待比较的子树根",
+  trace: "已选路径端点",
+  pathRelation: "已选路径端点",
+  pathPattern: "已选路径端点",
+  patternSearch: "已选参考根",
+  patternOutlier: "待检查的父节点"
+};
+
+function classTokens(classes) {
+  const tokens = new Set();
+  for (const value of classes.values()) {
+    for (const token of value.split(" ")) tokens.add(token);
+  }
+  return tokens;
+}
+
+export function renderTreeLegend(mode, highlight, hasSelection) {
+  const list = document.querySelector("#tree-legend ul");
+  const template = document.getElementById("legend-symbol");
+  const items = document.createDocumentFragment();
+
+  function add(label, nodeClass = "", edgeClass = "") {
+    const item = document.createElement("li");
+    const icon = template.content.firstElementChild.cloneNode(true);
+    const node = icon.querySelector("g");
+    const edge = icon.querySelector("path");
+    if (nodeClass === null) node.remove();
+    else node.setAttribute("class", ("tree-node " + nodeClass).trimEnd());
+    if (edgeClass === null) edge.remove();
+    else {
+      edge.setAttribute("class", ("edge " + edgeClass).trimEnd());
+      if (nodeClass === null) edge.setAttribute("d", "M1 9 H27");
+    }
+    item.append(icon, label);
+    items.append(item);
+  }
+
+  add("未高亮");
+  if (!highlight) {
+    if (hasSelection && draftLabels[mode]) add(draftLabels[mode], "selected", null);
+  } else {
+    const nodes = classTokens(highlight.nodeClasses);
+    const edges = classTokens(highlight.edgeClasses);
+    function mark(key, label, nodeClass = key, edgeClass = key) {
+      if (nodes.has(key) || edges.has(key)) {
+        add(label, nodes.has(key) ? nodeClass : null, edges.has(key) ? edgeClass : null);
+      }
+    }
+
+    if (mode === "compare") {
+      mark("compare-shared", "组内共有结构");
+      mark("compare-different", "差异节点与连接");
+    } else if (mode === "patternSearch") {
+      mark("pattern-reference", "参考子树", "pattern-reference pattern-root");
+      mark("pattern-exact", "完全相同的子树", "pattern-exact pattern-root");
+      mark("pattern-similar", "近似子树（虚线根）", "pattern-similar pattern-root");
+    } else if (mode === "patternOutlier") {
+      mark("pattern-typical", "同组典型分支");
+      mark("pattern-outlier", "异常分支及接入边", "pattern-outlier pattern-root");
+    } else {
+      const routes = [...new Set([...nodes, ...edges])]
+        .filter(key => /^route-\d+$/.test(key))
+        .map(key => Number(key.slice(6))).sort((a, b) => a - b);
+      for (const i of routes) {
+        const key = "route-" + i;
+        mark(key, "路径 " + (i + 1), "route-node " + key, "route-edge " + key);
+      }
+      const shared = edges.has("route-shared") ? "多条路径共享的节点和边" : "多条路径共享的节点";
+      mark("route-shared", shared, "route-node route-shared", "route-edge route-shared");
+      if (nodes.has("route-junction")) add("分歧、汇合或交汇点", "route-node route-shared route-junction", null);
+      mark("compare-shared", "对应步上的共有侧枝");
+      mark("compare-different", "对应步上的差异侧枝");
+    }
+  }
+  list.replaceChildren(items);
+}

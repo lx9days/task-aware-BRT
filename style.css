@@ -359,8 +359,13 @@ body { font-family: system-ui, "Microsoft YaHei", sans-serif; }
 .tree-card, .controls { border: 1px solid var(--border); background: white; padding: 16px; min-width: 0; }
 .tree-card h2, .controls h2 { margin: 0 0 8px; font-size: 19px; }
 .tree-card > p { color: var(--muted); font-size: 13px; min-height: 32px; line-height: 1.5; }
-.tree-card svg { width: 100%; height: min(42vh, 760px); min-height: 620px; border: 1px solid var(--border); background: #fcfcfc; display: block; touch-action: none; cursor: grab; }
-.tree-card svg.is-panning { cursor: grabbing; }
+.tree-card > svg { width: 100%; height: min(42vh, 760px); min-height: 620px; border: 1px solid var(--border); background: #fcfcfc; display: block; touch-action: none; cursor: grab; }
+.tree-card > svg.is-panning { cursor: grabbing; }
+#tree-legend, #tree-legend ul { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; }
+#tree-legend { margin: 0 0 10px; font-size: 13px; line-height: 1.5; }
+#tree-legend ul { list-style: none; margin: 0; padding: 0; }
+#tree-legend li { display: inline-flex; align-items: center; gap: 5px; }
+#tree-legend svg { width: 28px; height: 18px; flex: none; pointer-events: none; }
 .tree-card .metrics { margin-bottom: 0; min-height: 48px; }
 .task-buttons { display: grid; gap: 7px; margin: 14px 0 20px; }
 .task-buttons button { text-align: left; border: 1px solid var(--border); background: white; padding: 10px 12px; cursor: pointer; }
@@ -398,7 +403,7 @@ body { font-family: system-ui, "Microsoft YaHei", sans-serif; }
 .viewport { will-change: transform; }
 .tree-content.is-fading { transition: opacity 120ms linear; }
 @media (max-width: 680px) {
-  .tree-card svg { min-height: 520px; height: 56vh; }
+  .tree-card > svg { min-height: 520px; height: 56vh; }
   .demo-layout, .page-header { padding-left: 14px; padding-right: 14px; }
 }
 @media (max-width: 1180px) {
