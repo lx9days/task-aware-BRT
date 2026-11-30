@@ -4,3 +4,7 @@ dist/
 coverage/
 *.log
 .chrome-qa/
+
+# Research papers and extracted literature stay local
+*.pdf
+document/literature/

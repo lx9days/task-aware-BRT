@@ -16,9 +16,11 @@ const elements = Object.fromEntries([
   "reset-view"
 ].map((id) => [id, document.getElementById(id)]));
 
-const state = { datasetId: "mediumIrregular", mode: "overview", nodeAId: null, nodeBId: null, targetId: null };
+const state = { datasetId: "shapeZoo", mode: "overview", nodeAId: null, nodeBId: null, targetId: null };
 const viewportState = new Map();
 let nextCompareSlot = "nodeAId";
+let autoCompare = false;
+let selectionDatasetId = null;
 let session = createIncrementalLayoutSession(state.datasetId);
 let animation = null;
 let animationFrameId = 0;
@@ -202,30 +204,38 @@ function installPanZoom(svgElement) {
 
 function choices(select, nodes, selected) {
   select.replaceChildren();
+  if (select.id !== "dataset-select") {
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = "请选择节点";
+    select.appendChild(placeholder);
+  }
   for (const node of nodes) {
     const option = document.createElement("option");
     option.value = node.id;
     option.textContent = `${"　".repeat(node.depth || 0)}${node.label} (${node.id})`;
     select.appendChild(option);
   }
-  select.value = selected;
+  select.value = selected ?? "";
 }
 
 function syncSelection() {
   const nodes = listNodes(datasets[state.datasetId].root);
   const ids = new Set(nodes.map((node) => node.id));
   const root = datasets[state.datasetId].root;
-  const topChildren = (root.children || []).map((child) => child.id);
-  if (!ids.has(state.nodeAId)) {
+  const topChildren = datasets[state.datasetId].suggestedCompare
+    || (root.children || []).map((child) => child.id);
+  if (selectionDatasetId !== state.datasetId) {
+    selectionDatasetId = state.datasetId;
+    nextCompareSlot = "nodeAId";
     state.nodeAId = topChildren[0] || nodes[0]?.id || null;
-  }
-  if (!ids.has(state.nodeBId) || state.nodeBId === state.nodeAId) {
     state.nodeBId = topChildren.find((id) => id !== state.nodeAId)
       || nodes.find((node) => node.id !== state.nodeAId)?.id
       || state.nodeAId;
-  }
-  if (!ids.has(state.targetId)) {
     state.targetId = nodes.at(-1)?.id || null;
+  }
+  for (const field of ["nodeAId", "nodeBId", "targetId"]) {
+    if (!ids.has(state[field])) state[field] = null;
   }
   choices(elements["compare-a"], nodes, state.nodeAId);
   choices(elements["compare-b"], nodes, state.nodeBId);
@@ -238,6 +248,7 @@ function buildTask() {
     nodeAId: state.nodeAId,
     nodeBId: state.nodeBId,
     targetId: state.targetId
+    ,autoCompare
   };
 }
 
@@ -281,12 +292,6 @@ function captureCurrentFrame() {
 
   const elapsed = performance.now() - animation.startTime;
   const t = Math.max(0, Math.min(1, elapsed / animation.duration));
-  if (animation.strategy === "fade") {
-    const opacity = t < 0.5 ? 1 - t * 2 : (t - 0.5) * 2;
-    const layout = t < 0.5 ? animation.startLayout : animation.endLayout;
-    const positions = t < 0.5 ? animation.startPositions : animation.endPositions;
-    return { layout, positions: copyPointMap(positions), opacity };
-  }
 
   const positions = new Map();
   for (const node of animation.endLayout.nodes) {
@@ -295,7 +300,7 @@ function captureCurrentFrame() {
     const eased = 3 * t * t - 2 * t * t * t;
     positions.set(node.id, {
       x: start.x * (1 - eased) + end.x * eased,
-      y: start.y
+      y: start.y * (1 - eased) + end.y * eased
     });
   }
   return { layout: animation.endLayout, positions, opacity: 1 };
@@ -318,20 +323,24 @@ function updateAnimationFrame() {
   animationFrameId = requestAnimationFrame(updateAnimationFrame);
 }
 
-function startAnimation(nextAware) {
-  const current = captureCurrentFrame();
+function startAnimation(nextAware, current) {
   if (animationFrameId) {
     cancelAnimationFrame(animationFrameId);
     animationFrameId = 0;
   }
-  const hasReorder = nextAware.aware.report.acceptedActions.some((action) =>
-    action.type === "swap" || action.type === "insert"
-  );
+  const maxDistance = Math.max(0, ...nextAware.aware.nodes.map(node =>
+    Math.hypot(node.x - (current.positions.get(node.id)?.x ?? node.x),
+      node.y - (current.positions.get(node.id)?.y ?? node.y))
+  ));
+  if (maxDistance < 1e-6) {
+    animation = null;
+    session.display = copyPointMap(session.target);
+    draw(elements["aware-tree"], nextAware.aware);
+    return;
+  }
   animation = {
-    strategy: hasReorder ? "fade" : "interpolate",
     startTime: performance.now(),
-    duration: session.config.animationDurationMs,
-    startLayout: current.layout,
+    duration: Math.min(1600, session.config.animationDurationMs + Math.sqrt(maxDistance) * 12),
     endLayout: nextAware.aware,
     startPositions: copyPointMap(current.positions),
     endPositions: copyPointMap(session.target)
@@ -364,6 +373,7 @@ function describeActions(actions) {
     return "无接受动作";
   }
   return actions.map((action) => {
+    if (action.type === "joint") return `共同骨架/路径协同调整 (${action.changes.length} 项)`;
     if (action.type === "anchor") {
       return `${action.parentId}:α→${action.alpha.toFixed(2)}`;
     }
@@ -383,6 +393,7 @@ function describeRegion(report) {
 }
 
 function handleNodeSelection(svgElement, node) {
+  autoCompare = false;
   if (isSuppressedClick(svgElement)) {
     return;
   }
@@ -493,6 +504,7 @@ function drawWithoutD3(svgElement, layout, opacity = 1) {
 }
 
 function resetSession() {
+  autoCompare = false;
   session = createIncrementalLayoutSession(state.datasetId);
   latestAware = updateIncrementalLayoutSession(session, { mode: "overview" });
   animation = null;
@@ -509,6 +521,7 @@ function render() {
     resetSession();
   }
   const task = buildTask();
+  const currentFrame = captureCurrentFrame();
   const nextAware = updateIncrementalLayoutSession(session, task);
   latestAware = nextAware;
 
@@ -531,7 +544,7 @@ function render() {
     task: nextAware.task,
     policy: nextAware.aware.policy
   });
-  startAnimation(nextAware);
+  startAnimation(nextAware, currentFrame);
 
   for (const button of elements["task-buttons"].querySelectorAll("button")) {
     button.setAttribute("aria-pressed", button.dataset.mode === state.mode ? "true" : "false");
@@ -562,7 +575,26 @@ elements["dataset-select"].addEventListener("change", () => {
 });
 for (const [id, field] of [["compare-a", "nodeAId"], ["compare-b", "nodeBId"], ["trace-target", "targetId"]]) {
   elements[id].addEventListener("change", () => {
-    state[field] = elements[id].value;
+    autoCompare = false;
+    state[field] = elements[id].value || null;
+    if (field === "nodeAId") nextCompareSlot = "nodeBId";
+    if (field === "nodeBId") nextCompareSlot = "nodeAId";
+    render();
+  });
+}
+document.getElementById("detect-similar").addEventListener("click", () => {
+  const threshold = Number(document.getElementById("similarity-threshold").value);
+  session.config.similarityThreshold = Math.min(1, Math.max(0.1, Number.isFinite(threshold) ? threshold : 0.7));
+  autoCompare = true;
+  render();
+});
+for (const id of ["clear-compare", "clear-trace"]) {
+  document.getElementById(id).addEventListener("click", () => {
+    state.nodeAId = null;
+    state.nodeBId = null;
+    state.targetId = null;
+    autoCompare = false;
+    nextCompareSlot = "nodeAId";
     render();
   });
 }

@@ -258,7 +258,30 @@ function createMediumIrregularTree() {
   ]);
 }
 
+function createShapeZooTree() {
+  const node = (id, children = []) => ({ id, label: id, weight: 1, children });
+  const fan = (id, count) => node(id, Array.from({ length: count }, (_, i) => node(`${id}-${i + 1}`)));
+  const chain = (id, length) => length ? node(id, [chain(`${id}n`, length - 1)]) : node(id);
+  const creature = (id, wide) => node(id, [
+    node(`${id}-comb`, [fan(`${id}-c1`, wide ? 6 : 2), node(`${id}-c2`), fan(`${id}-c3`, wide ? 2 : 5)]),
+    node(`${id}-neck`, [node(`${id}-ear`), node(`${id}-head`, [fan(`${id}-eyes`, 2), chain(`${id}-horn`, 3)])]),
+    node(`${id}-tail`, [chain(`${id}-curl`, 2), fan(`${id}-tip`, wide ? 5 : 2)])
+  ]);
+  return node("Z", [
+    node("Z-left", [creature("ZA", false), fan("Z-spikes", 7)]),
+    node("Z-right", [creature("ZB", true), chain("Z-antenna", 7)]),
+    node("Z-control", [creature("ZC", false), fan("Z-wing", 3)])
+  ]);
+}
+
 export const datasets = {
+  shapeZoo: {
+    id: "shapeZoo",
+    label: "默认",
+    suggestedCompare: ["ZA", "ZB"],
+    description: "推荐比较 ZA 与 ZB：相同的梳齿/长颈骨架，但局部扇叶数量不同；比较 ZA 与 ZC 可作完全同构对照。另有深链和宽扇干扰。",
+    root: createShapeZooTree()
+  },
   mediumIrregular: {
     id: "mediumIrregular",
     label: "中等规模不均匀树（72 节点）",

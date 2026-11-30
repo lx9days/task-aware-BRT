@@ -34,6 +34,11 @@
         <label for="dataset-select">树数据</label>
         <select id="dataset-select"></select>
         <div id="compare-controls" class="selection-controls" hidden>
+          <button id="clear-compare" class="secondary-button" type="button">清除所有选择</button>
+          <button id="detect-similar" type="button">全树寻找大范围近似结构并对齐</button>
+          <label for="similarity-threshold">最低结构相似度</label>
+          <input id="similarity-threshold" type="number" min="0.1" max="1" step="0.05" value="0.7" />
+          <p>优先共同骨架大的子树对；忽略兄弟顺序，保留额外分支。</p>
           <label for="compare-a">比较子树 A</label>
           <select id="compare-a"></select>
           <label for="compare-b">比较子树 B</label>
@@ -41,6 +46,7 @@
           <p>也可以在树上依次点击两个节点。</p>
         </div>
         <div id="trace-controls" class="selection-controls" hidden>
+          <button id="clear-trace" class="secondary-button" type="button">清除所有选择</button>
           <label for="trace-target">路径目标节点</label>
           <select id="trace-target"></select>
           <p>也可以直接点击树上的目标节点。</p>
