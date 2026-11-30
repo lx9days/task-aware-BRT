@@ -1,3 +1,4 @@
+import { createPatternControls, isPatternMode } from "./patternControls.js";
 import { createPathControls, isPathMode, showPathAnalysis } from "./pathControls.js?v=20d4827c";
 import { compareGroupColors } from "./comparisonDiff.js";
 import { datasets } from "./layout.js";
@@ -11,7 +12,7 @@ import {
 const d3 = window.d3;
 const elements = Object.fromEntries([
   "task-buttons", "dataset-select", "compare-controls", "compare-count", "slot-c", "slot-d",
-  "path-controls", "policy-task", "policy-ordering",
+  "path-controls", "pattern-controls", "policy-task", "policy-ordering",
   "policy-alignment", "policy-objective", "policy-stop", "policy-actions",
   "policy-region", "selection-note", "aware-tree",
   "compare-hint", "run-compare", "aware-metrics", "aware-description", "reset-layout",
@@ -23,6 +24,7 @@ const state = { datasetId: "shapeZoo", mode: "overview", compareRoots: [null, nu
 const viewportState = new Map();
 let comparisonHighlight = null;
 let pathHighlight = null;
+let patternHighlight = null;
 let session = createIncrementalLayoutSession(state.datasetId);
 let animation = null;
 let animationFrameId = 0;
@@ -37,6 +39,33 @@ const pathControls = createPathControls({
   },
   onRun(paths) { runTask({ paths }); }
 });
+
+const patternControls = createPatternControls({
+  fillChoices: choices,
+  onEdit() {
+    patternHighlight = null;
+    elements["selection-note"].textContent = "条件已更新，等待运行。";
+    redrawCanvas();
+  },
+  onRun(patternOptions) { runTask({ patternOptions }); },
+  locate(id) {
+    const svg = elements["aware-tree"];
+    const camera = getViewport(svg);
+    const point = session.target.get(id);
+    camera.scale = Math.max(camera.scale, 0.7);
+    camera.tx = svg.viewBox.baseVal.width / 2 - point.x * camera.scale;
+    camera.ty = svg.viewBox.baseVal.height / 2 - point.y * camera.scale;
+    camera.userInteracted = true;
+    applyViewportTransform(svg);
+  }
+});
+
+function resetPatternControls() {
+  patternHighlight = null;
+  if (!isPatternMode(state.mode)) return;
+  const dataset = datasets[state.datasetId];
+  patternControls.reset(state.mode, listNodes(dataset.root), dataset);
+}
 
 function resetPathControls() {
   pathHighlight = null;
@@ -225,6 +254,7 @@ function loadNodeChoices() {
   const nodes = listNodes(datasets[state.datasetId].root);
   for (const select of compareSelects) choices(select, nodes, null);
   resetPathControls();
+  resetPatternControls();
 }
 
 function clearComparison() {
@@ -244,6 +274,7 @@ function updateControls() {
   const selected = compareRoots.filter(Boolean);
   elements["compare-controls"].hidden = mode !== "compare";
   elements["path-controls"].hidden = !isPathMode(mode);
+  elements["pattern-controls"].hidden = !isPatternMode(mode);
   elements["compare-count"].value = String(count);
   elements["slot-c"].hidden = count < 3;
   elements["slot-d"].hidden = count < 4;
@@ -273,6 +304,7 @@ function updateControls() {
 }
 
 function highlightedNodes() {
+  if (isPatternMode(state.mode)) return new Set(patternHighlight ? [] : [patternControls.selected()].filter(Boolean));
   if (isPathMode(state.mode)) return new Set(pathHighlight ? [] : pathControls.selected());
   if (comparisonHighlight) return comparisonHighlight.roots;
   return new Set(state.compareRoots.filter(Boolean));
@@ -303,13 +335,13 @@ function buildComparisonHighlight(compare) {
 function nodeClass(id, selected) {
   const classes = ["tree-node"];
   if (selected.has(id)) classes.push("selected");
-  const color = pathHighlight?.nodeClasses.get(id) ?? comparisonHighlight?.nodeClasses.get(id);
+  const color = patternHighlight?.nodeClasses.get(id) ?? pathHighlight?.nodeClasses.get(id) ?? comparisonHighlight?.nodeClasses.get(id);
   if (color) classes.push(color);
   return classes.join(" ");
 }
 
 function edgeClass(edge) {
-  const color = pathHighlight?.edgeClasses.get(edge.target.id) ?? comparisonHighlight?.edgeClasses.get(edge.target.id);
+  const color = patternHighlight?.edgeClasses.get(edge.target.id) ?? pathHighlight?.edgeClasses.get(edge.target.id) ?? comparisonHighlight?.edgeClasses.get(edge.target.id);
   if (color) return "edge " + color;
   return "edge";
 }
@@ -455,6 +487,10 @@ function describeRegion(report) {
 
 function handleNodeSelection(svgElement, node) {
   if (isSuppressedClick(svgElement)) return;
+  if (isPatternMode(state.mode)) {
+    patternControls.select(node.id);
+    return;
+  }
   if (isPathMode(state.mode)) {
     pathControls.pick(node.id);
     return;
@@ -559,6 +595,7 @@ function drawWithoutD3(svgElement, layout, opacity = 1) {
 function resetSession() {
   clearComparison();
   pathHighlight = null;
+  patternHighlight = null;
   session = createIncrementalLayoutSession(state.datasetId);
   latestAware = updateIncrementalLayoutSession(session, { mode: "overview" });
   animation = null;
@@ -569,8 +606,8 @@ function resetSession() {
   resetAllViewports();
 }
 
-function runTask({ mode = state.mode, autoCompare = false, paths } = {}) {
-  const task = { mode, rootIds: [...state.compareRoots], paths, autoCompare };
+function runTask({ mode = state.mode, autoCompare = false, paths, patternOptions } = {}) {
+  const task = { mode, rootIds: [...state.compareRoots], paths, autoCompare, ...patternOptions };
   const currentFrame = captureCurrentFrame();
   const before = session.target;
   const nextAware = updateIncrementalLayoutSession(session, task);
@@ -578,7 +615,10 @@ function runTask({ mode = state.mode, autoCompare = false, paths } = {}) {
   if (nextAware.task.analysis?.valid) {
     pathHighlight = showPathAnalysis(nextAware.task.analysis, mode, before, session.target);
   }
-  const compare = nextAware.task.compare;
+  if (nextAware.task.pattern) {
+    patternHighlight = patternControls.show(nextAware.task.pattern, session.index);
+  }
+  const compare = mode === "compare" ? nextAware.task.compare : null;
   const nested = compare?.overlap;
   if (compare?.groups.length) {
     clearComparison();
@@ -590,7 +630,8 @@ function runTask({ mode = state.mode, autoCompare = false, paths } = {}) {
   elements["policy-alignment"].textContent = nextAware.aware.policy.alignment;
   elements["policy-objective"].textContent = nextAware.aware.policy.objective;
   let stop = nextAware.aware.report.stopReason;
-  if (nested) stop = "子树重叠，仅高亮";
+  if (nextAware.task.pattern && !nextAware.aware.report.region.editableParents.size) stop = "识别完成，本轮无需移动";
+  else if (nested) stop = "子树重叠，仅高亮";
   else if (compare && !nextAware.task.valid) stop = "根下无可对齐的共同边，仅高亮";
   else if (stop === "already-aligned") stop = "共同结构已对齐";
   elements["policy-stop"].textContent = stop;
@@ -614,11 +655,15 @@ for (const mode of Object.values(taskModes)) {
     const changed = mode.id !== state.mode;
     if (changed) clearComparison();
     state.mode = mode.id;
-    if (changed) resetPathControls();
+    if (changed) {
+      resetPathControls();
+      resetPatternControls();
+    }
     if (mode.id === "overview") {
       runTask();
     } else {
       updateControls();
+      if (changed && isPatternMode(mode.id)) elements["selection-note"].textContent = "选择条件后点击运行。";
       if (changed && isPathMode(mode.id)) elements["selection-note"].textContent = "请选择路径端点，或填入示例。";
       redrawCanvas();
     }

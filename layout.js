@@ -1,3 +1,4 @@
+import { structuralPatternDataset } from "./patternExamples.js";
 import { pathDatasets } from "./pathExamples.js";
 import { comparisonDataset, fiveCaseDataset, multiComparisonDataset } from "./compareCases.js";
 
@@ -727,7 +728,8 @@ export const datasets = {
   [comparisonDataset.id]: comparisonDataset,
   [fiveCaseDataset.id]: fiveCaseDataset,
   [multiComparisonDataset.id]: multiComparisonDataset,
-  ...pathDatasets
+  ...pathDatasets,
+  [structuralPatternDataset.id]: structuralPatternDataset
 };
 
 function cloneTree(node) {

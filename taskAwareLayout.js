@@ -1,4 +1,5 @@
 import { buildLayout, datasets } from "./layout.js";
+import { analyzePatternSearch, analyzePatternOutliers, discoverPatternExamples, validatePatternSearchOptions } from "./patternAnalysis.js";
 import { analyzePaths } from "./pathAnalysis.js";
 import { prepareLayoutGroups } from "./comparisonDiff.js";
 import { createStructureMatcher } from "./structureMatching.js";
@@ -17,6 +18,18 @@ export const taskModes = {
     ordering: "在选中子树内部调整对应分支的兄弟顺序",
     alignment: "固定所选根，调整共同骨架的相对位置",
     objective: "仅接受改善共同结构对齐且降低总损失的移动"
+  },
+  patternSearch: {
+    id: "patternSearch", label: "寻找重复与相似子树",
+    ordering: "按参考子树的拓扑对应调整命中分支的兄弟顺序",
+    alignment: "固定参考子树和命中根，比较相对各自根的位置",
+    objective: "使匹配骨架的顺序和相对形态更一致"
+  },
+  patternOutlier: {
+    id: "patternOutlier", label: "识别异常分支",
+    ordering: "保留同一父节点下的分支顺序",
+    alignment: "固定父节点，整支平移以增加相邻分支间的留白",
+    objective: "增大异常分支与相邻典型分支之间的轮廓净距"
   },
   trace: {
     id: "trace",
@@ -66,6 +79,7 @@ export const defaultConfig = {
   thetaMinDegrees: 15,
   pathForkAngleDegrees: 60,
   pathForkSpacing: 2,
+  outlierClearanceRatio: 1.5,
   lambdaCenter: 0.1,
   lambdaSpace: 0.05,
   lambdaMove: 0.03,
@@ -74,6 +88,8 @@ export const defaultConfig = {
   taskProfiles: {
     compare: { correspondence: 2, alignment: 1.2, ordering: 0.8, proximity: 0.35 },
     trace: { straightness: 0.7, continuity: 5, ambiguity: 0.2 },
+    patternSearch: { correspondence: 2, alignment: 1.2, ordering: 0.8 },
+    patternOutlier: { clearance: 3 },
     pathRelation: { straightness: 0.25, continuity: 1, sharedTurn: 4, sharedOffset: 1.5, separation: 4 },
     pathPattern: { stepOffset: 3, correspondence: 1.5, alignment: 1.5, ordering: 1.5 }
   }
@@ -309,6 +325,53 @@ function structuralCompareMatches(index, rootAId, rootBId, maxRelativeDepth = 3)
   return result;
 }
 
+function disjointRoots(index, ids) {
+  const selected = [];
+  for (const id of ids) {
+    const [start, end] = index.subtreeRange.get(id);
+    if (selected.some(root => {
+      const [left, right] = index.subtreeRange.get(root);
+      return left <= end && start <= right;
+    })) continue;
+    selected.push(id);
+  }
+  return selected;
+}
+
+function resolvePatternTask(index, input) {
+  const { mode } = input;
+  let pattern, groups;
+  if (mode === "patternSearch") {
+    if (input.referenceId == null || input.referenceId === "") {
+      const issue = validatePatternSearchOptions(input);
+      const examples = issue ? [] : discoverPatternExamples(index, input);
+      const hint = examples.length ? "选择一种模式作为参考，查找并对齐其余实例。" : "没有找到可推荐的模式，可直接选择参考节点。";
+      pattern = { valid: !issue, discovery: true, examples, hits: [], alignedIds: [], message: issue || hint };
+    } else {
+      pattern = analyzePatternSearch(index, input);
+      // Hits are ranked by similarity. An ancestor and its descendant cannot
+      // independently follow the reference on the same physical drawing.
+      const eligible = pattern.hits.filter(hit =>
+        !hit.overlapsReference && getNode(index, hit.id).children.length
+      );
+      const roots = disjointRoots(index, eligible.map(hit => hit.id));
+      groups = roots.map(id => index.structureMatcher.match(pattern.referenceId, id))
+        .filter(group => group.matches.length > 1);
+      pattern.alignedIds = groups.map(group => group.rootB);
+    }
+  } else {
+    pattern = analyzePatternOutliers(index, input);
+    // Prefer the most local cohort if two detected cohorts are nested.
+    const ranked = pattern.cohorts.filter(group => group.outliers.length)
+      .sort((a, b) => index.depth.get(b.parentId) - index.depth.get(a.parentId));
+    pattern.layoutParentIds = disjointRoots(index, ranked.map(group => group.parentId));
+  }
+  return { mode, kind: mode === "patternSearch" ? "PatternSearch" : "PatternOutlier",
+    valid: pattern.valid, pattern, patternGroups: groups, summary: pattern.message,
+    stopReason: !pattern.valid ? "invalid-pattern" : pattern.discovery ? "discovery-only" : undefined,
+    focus: { seeds: [], source: "structure-pattern", revision: 0 } };
+}
+
 function resolveTask(index, rawTask, config) {
   const mode = taskModes[rawTask?.mode] ? rawTask.mode : "overview";
   if (mode === "overview") {
@@ -321,6 +384,8 @@ function resolveTask(index, rawTask, config) {
       summary: "保持标准 BRT。"
     };
   }
+
+  if (mode === "patternSearch" || mode === "patternOutlier") return resolvePatternTask(index, rawTask);
 
   if (mode === "compare") {
     const auto = Boolean(rawTask.autoCompare);
@@ -443,8 +508,10 @@ function buildRegion(index, task, config) {
       if (!fixedReference && getNode(index, a).children.length) editableParents.add(a);
       if (getNode(index, b).children.length) editableParents.add(b);
     }
-  } else if (task.pathChildren) {
-    for (const parent of task.pathChildren.keys()) editableParents.add(parent);
+  } else if (task.kind === "PatternOutlier") {
+    for (const parent of task.pattern.layoutParentIds) editableParents.add(parent);
+  } else if (task.patternGroups || task.pathChildren) {
+    for (const parent of task.pathChildren?.keys() || []) editableParents.add(parent);
     for (const group of task.patternGroups || []) {
       for (const { b } of group.layoutMatches || group.matches) {
         if (getNode(index, b).children.length) editableParents.add(b);
@@ -465,6 +532,14 @@ function buildRegion(index, task, config) {
     additional.forEach((nodeId) => admitted.add(nodeId));
   }
   const editableSet = new Set(limitedEditable);
+  if (task.patternGroups && task.kind === "PatternSearch") {
+    task.pattern.alignedIds = task.patternGroups.filter(group =>
+      group.matches.some(({ b }) => editableSet.has(b))
+    ).map(group => group.rootB);
+  }
+  if (task.kind === "PatternOutlier") {
+    task.pattern.layoutParentIds = task.pattern.layoutParentIds.filter(id => editableSet.has(id));
+  }
   const blockRoots = limitedEditable.filter((id) =>
     !limitedEditable.some((other) => other !== id && isAncestor(index, other, id))
   );
@@ -492,7 +567,7 @@ function buildRegion(index, task, config) {
     fixedBoundaryNodes,
     blockRoots,
     focusDistance,
-    stopReason: blockRoots.length ? null : "empty-region"
+    stopReason: blockRoots.length ? null : (task.stopReason || "empty-region")
   };
 }
 
@@ -513,7 +588,7 @@ function getFocusWeight(index, seeds, supportIds, config) {
   return q;
 }
 
-function buildMetricTerms(index, task, region, config) {
+function buildMetricTerms(index, task, region, config, positions, policy) {
   if (!task.valid) {
     return [];
   }
@@ -524,7 +599,7 @@ function buildMetricTerms(index, task, region, config) {
       return;
     }
     const weightBase = config.taskProfiles[task.mode][family] || 0;
-    const q = getFocusWeight(index, task.focus.seeds, support, config);
+    const q = task.pattern ? 1 : getFocusWeight(index, task.focus.seeds, support, config);
     if (weightBase <= 0 || q <= 0) {
       return;
     }
@@ -533,7 +608,7 @@ function buildMetricTerms(index, task, region, config) {
       family,
       kind: task.kind,
       support,
-      focusDistance: support.length
+      focusDistance: task.pattern ? 0 : support.length
         ? Math.min(...support.map((nodeId) => Math.min(...task.focus.seeds.map((seed) => treeDistance(index, nodeId, seed)))))
         : Number.POSITIVE_INFINITY,
       weight: weightBase * q,
@@ -564,6 +639,28 @@ function buildMetricTerms(index, task, region, config) {
     }
   }
 
+  if (task.kind === "PatternOutlier") {
+    // Each child subtree is rigid in this mode. Measure its nearest horizontal
+    // contour distance to the next sibling across all occupied levels.
+    const cache = new Map();
+    for (const { parentId, outliers } of task.pattern.cohorts) {
+      if (!region.editableParents.has(parentId)) continue;
+      const flagged = new Set(outliers.map(outlier => outlier.id));
+      const children = getPolicyChildren(index, policy, parentId);
+      for (let i = 1; i < children.length; i++) {
+        const leftId = children[i - 1], rightId = children[i];
+        if (flagged.has(leftId) === flagged.has(rightId)) continue;
+        const left = buildRigidGeometry(index, positions, leftId, cache).contour;
+        const right = buildRigidGeometry(index, positions, rightId, cache).contour;
+        let span = -Infinity;
+        for (const [level, l] of left) {
+          const r = right.get(level);
+          if (r) span = Math.max(span, l.max - r.min);
+        }
+        addTerm("clearance", [leftId, rightId], { parentId, leftId, rightId, span });
+      }
+    }
+  }
   if (task.kind === "PathPattern") {
     const roots = task.analysis.paths.map(path => path[0]);
     for (const { nodes } of task.analysis.steps.slice(1)) {
@@ -964,8 +1061,15 @@ function vectorAngle(left, right) {
   return Math.acos(dot);
 }
 
+function clearanceDeficit(positions, { leftId, rightId, span }, context) {
+  const clearance = positions.get(rightId).x - positions.get(leftId).x - span;
+  const desired = context.config.minGap + context.config.outlierClearanceRatio * context.sX;
+  return Math.max(0, desired - clearance);
+}
+
 function evaluateTerm(index, positions, policy, term, context) {
   const sX = context.sX;
+  if (term.family === "clearance") return clearanceDeficit(positions, term.payload, context) / sX;
   if (term.family === "correspondence" || term.family === "stepOffset") {
     const { a, b } = term.payload;
     const localA = positions.get(a).x - positions.get(term.payload.rootA).x;
@@ -1125,7 +1229,7 @@ function evaluate(index, positions, policy, problem) {
     ? orderTerms.reduce((sum, value) => sum + value, 0) / orderTerms.length
     : 0;
 
-  const comparing = problem.task.kind === "Compare" || problem.task.kind === "PathPattern";
+  const comparing = problem.task.kind === "Compare" || problem.task.kind === "PathPattern" || problem.task.kind === "PatternSearch";
   const J = task
     + problem.config.lambdaCenter * (comparing ? problem.config.compareCenterScale : 1) * center
     + problem.config.lambdaSpace * space
@@ -1139,8 +1243,33 @@ function getFocusedChildren(task, parentId) {
   return [...(task.pathChildren?.get(parentId) || [])];
 }
 
+function outlierGapActions(index, policy, positions, problem) {
+  const actions = [];
+  for (const { payload } of problem.metricTerms) {
+    const deficit = clearanceDeficit(positions, payload, problem);
+    if (deficit <= problem.config.numericTolerance) continue;
+    const { parentId, leftId, rightId } = payload;
+    const gap = getGapExtra(policy, leftId, rightId);
+    const order = getPolicyChildren(index, policy, parentId);
+    const leftX = positions.get(order[0]).x, rightX = positions.get(order.at(-1)).x;
+    const parentX = positions.get(parentId).x;
+    for (const increase of [deficit, Math.min(deficit / 2, problem.config.gapStepRatio * problem.sX)]) {
+      const expand = { type: "gap", parentId, leftId, rightId, gapExtra: gap + increase };
+      actions.push(expand);
+      // When a fixed outside neighbor blocks symmetric expansion, try leaving
+      // the left or right flank in place; the cohort's parent remains anchored.
+      const width = rightX - leftX + increase;
+      for (const alpha of [(parentX - leftX) / width, 1 - (rightX - parentX) / width]) {
+        actions.push({ type: "joint", changes: [expand, { type: "anchor", parentId, alpha: clamp01(alpha) }] });
+      }
+    }
+  }
+  return actions.slice(0, problem.config.maxCandidatesPerScan);
+}
+
 function generateActions(index, policy, positions, problem) {
   if (problem.config.maxCandidatesPerScan <= 0) return [];
+  if (problem.task.kind === "PatternOutlier") return outlierGapActions(index, policy, positions, problem);
   const actions = [];
   const shapeParents = new Set(problem.task.compare?.matches.flatMap(({ a, b }) => [a, b]) || []);
   const parents = [...problem.region.editableParents].sort((left, right) => {
@@ -1377,7 +1506,7 @@ function freezeProblem(index, task, region, prevPositions, prevPolicy, config) {
     region: { ...region, referencePositions: prevPositions },
     prevPositions,
     prevPolicy,
-    metricTerms: buildMetricTerms(index, task, region, config),
+    metricTerms: buildMetricTerms(index, task, region, config, prevPositions, prevPolicy),
     sX,
     config
   };
@@ -1393,8 +1522,9 @@ function optimizeLocal(problem) {
   let evaluatedCount = 0;
   let stopReason = problem.region.stopReason || "no-improvement";
 
+  const checkShape = problem.task.kind === "Compare" || problem.task.kind === "PatternSearch";
   for (let scan = 0; scan < problem.config.maxScans; scan += 1) {
-    if (problem.task.kind === "Compare" && compareShapeCost(bestLoss) <= problem.config.numericTolerance) {
+    if (checkShape && compareShapeCost(bestLoss) <= problem.config.numericTolerance) {
       stopReason = "already-aligned";
       break;
     }
@@ -1456,17 +1586,18 @@ function optimizeLocal(problem) {
         continue;
       }
       const candidateLoss = evaluate(problem.index, candidatePositions, candidatePolicy, problem);
-      const improvesShape = problem.task.kind !== "Compare" ||
+      const improvesShape = !checkShape ||
         compareShapeCost(candidateLoss) < compareShapeCost(bestLoss) - problem.config.numericTolerance;
       const requiredFamilies = problem.task.kind === "Trace" ? ["continuity"]
         : problem.task.kind === "PathRelation" ? ["sharedTurn", "separation"] : [];
-      const pathImproves = !problem.task.pathChildren || (
+      const requiresTaskGain = problem.task.pathChildren || problem.task.kind === "PatternOutlier";
+      const taskImproves = !requiresTaskGain || (
         candidateLoss.task < bestLoss.task - problem.config.numericTolerance &&
         requiredFamilies.every(name => (candidateLoss.taskByFamily[name] || 0) <=
           (bestLoss.taskByFamily[name] || 0) + problem.config.numericTolerance)
       );
       if (
-        pathImproves && improvesShape &&
+        taskImproves && improvesShape &&
         candidateLoss.J < bestLoss.J - problem.config.epsilon &&
         candidateLoss.task <= bestLoss.task + problem.config.numericTolerance
       ) {

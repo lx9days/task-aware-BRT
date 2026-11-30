@@ -423,3 +423,20 @@ body { font-family: system-ui, "Microsoft YaHei", sans-serif; }
 .edge.route-edge { stroke: var(--route-ink); stroke-width: 3.5; }
 .tree-node.route-junction circle { stroke: #3d2355; stroke-width: 4.6; }
 .edge.route-shared { stroke-width: 5; }
+
+#pattern-result { font-size: 13px; overflow-wrap: anywhere; }
+#pattern-result ul { max-height: 14rem; overflow-y: auto; padding-left: 1.3em; }
+#pattern-result li { margin: 4px 0; }
+#pattern-result button { font: inherit; text-decoration: underline; cursor: pointer; color: inherit; background: none; border: 0; padding: 2px; }
+.pattern-reference { --pattern-ink: 112 77 151; }
+.pattern-typical, .pattern-exact { --pattern-ink: 43 128 194; }
+.pattern-similar { --pattern-ink: 24 143 132; }
+.pattern-outlier { --pattern-ink: 192 60 71; }
+.tree-node:is(.pattern-reference, .pattern-exact, .pattern-similar, .pattern-outlier, .pattern-typical) circle {
+  fill: rgb(var(--pattern-ink) / 20%); stroke: rgb(var(--pattern-ink)); stroke-width: 2.8;
+}
+.edge:is(.pattern-reference, .pattern-exact, .pattern-similar, .pattern-outlier, .pattern-typical) {
+  stroke: rgb(var(--pattern-ink) / 74%); stroke-width: 2.8;
+}
+.tree-node.pattern-root circle { stroke-width: 4; }
+.tree-node.pattern-similar.pattern-root circle { stroke-dasharray: 7 3; }
