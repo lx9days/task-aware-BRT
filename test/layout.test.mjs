@@ -1,3 +1,4 @@
+import { compareGroupColors, compareSubtreeColors } from "../comparisonDiff.js";
 import assert from "node:assert/strict";
 import { buildLayout, datasets, summarizeTree } from "../layout.js";
 import {
@@ -87,10 +88,9 @@ for (const [nodeAId, nodeBId] of [["MA", "MB"], ["MA1", "MB1"]]) {
   assert.ok(report.changedIds.length > 0, `${nodeAId}/${nodeBId} should change layout`);
   assert.ok(report.lossesAfter.task < report.lossesBefore.task, "comparison must improve task loss");
   assert.ok(report.lossesAfter.J < report.lossesBefore.J, "comparison must improve total loss");
-  if (nodeAId === "MA1") {
-    assert.ok(report.region.editableParents.has("MA") && report.region.editableParents.has("MB"),
-      "both connecting paths must be editable");
-  }
+  const selected = new Set([nodeAId, nodeBId].flatMap(id => session.index.subtreeNodes.get(id)));
+  for (const id of report.region.movableNodes) assert.ok(selected.has(id), "movement must stay inside the selection");
+  for (const id of [nodeAId, nodeBId]) assert.deepEqual(session.target.get(id), previous.get(id));
   for (const id of report.changedIds) assert.ok(report.region.movableNodes.has(id));
   for (const id of report.region.blockRoots) assert.deepEqual(session.target.get(id), previous.get(id));
   for (const node of result.aware.nodes) assert.equal(node.y, previous.get(node.id).y);
@@ -131,6 +131,117 @@ for (const [nodeAId, nodeBId] of [["MA", "MB"], ["MA1", "MB1"]]) {
   ), 0) / matches.length;
   assert.ok(shapeError(session.target) < shapeError(before), "root-relative shape error must decrease");
   assert.equal(result.aware.report.metricVersions.compareShape, "log-v2");
+}
+
+// Equal root-relative geometry must not trigger compaction, approach, or moves
+// in neighbouring branches. This pair used to move 28 nodes (20 unselected).
+{
+  const session = createIncrementalLayoutSession("fiveComparisons");
+  const previous = new Map(session.target);
+  const report = updateIncrementalLayoutSession(session, {
+    mode: "compare", nodeAId: "A1-F", nodeBId: "B1-F"
+  }).aware.report;
+  assert.equal(report.stopReason, "already-aligned");
+  assert.equal(report.acceptedActions.length, 0);
+  assert.deepEqual(session.target, previous);
+}
+
+// A changed incoming edge must not color the unchanged interior of a moved branch.
+{
+  const { index } = createIncrementalLayoutSession("comparisonCases");
+  for (const [i, redA, redB] of [[1,0,0], [2,0,2], [3,0,5], [4,0,2], [5,2,2], [6,4,7]]) {
+    const { rootA, rootB, matches } = index.structureMatcher.match("A" + i, "B" + i);
+    const { nodes, edges, summary } = compareSubtreeColors(index, rootA, rootB, matches);
+    assert.equal(summary.differentA, redA);
+    assert.equal(summary.differentB, redB);
+    assert.equal(nodes.size, index.subtreeNodes.get(rootA).length + index.subtreeNodes.get(rootB).length);
+    assert.equal(edges.size, nodes.size - 2);
+    if (i === 5) {
+      for (const root of [rootA, rootB]) {
+        for (const id of ["C", "D"]) {
+          assert.equal(nodes.get(root + "-" + id), "compare-different");
+          assert.equal(edges.get(root + "-" + id), "compare-different");
+        }
+        for (const id of ["C1", "D1", "D2"]) {
+          assert.equal(nodes.get(root + "-" + id), "compare-shared");
+          assert.equal(edges.get(root + "-" + id), "compare-shared");
+        }
+      }
+    }
+  }
+}
+
+// Compare colors are the intersection over the complete manual selection.
+for (const rootIds of [["A", "B", "C"], ["A", "B", "C", "D"]]) {
+  const session = createIncrementalLayoutSession("multiComparisons", { optimizeBudgetMs: 5000 });
+  const previous = new Map(session.target);
+  const { task, aware } = updateIncrementalLayoutSession(session, { mode: "compare", rootIds });
+  assert.deepEqual(task.compare.rootIds, rootIds);
+  assert.equal(task.compare.groups.length, rootIds.length - 1);
+  const { nodes, edges } = compareGroupColors(session.index, task.compare.groups);
+  const inside = new Set(rootIds.flatMap(id => session.index.subtreeNodes.get(id)));
+  assert.equal(nodes.size, inside.size);
+  assert.equal(edges.size, inside.size - rootIds.length);
+  for (const [id, pt] of previous) {
+    if (!inside.has(id)) {
+      assert.deepEqual(session.target.get(id), pt, "unselected node moved: " + id);
+      assert.ok(!nodes.has(id) && !edges.has(id));
+    }
+  }
+  for (const id of rootIds) {
+    assert.equal(nodes.get(id + "-F1"), "compare-shared");
+    assert.equal(edges.get(id + "-F1"), "compare-shared");
+    assert.ok(!edges.has(id));
+  }
+  const colorP = rootIds.includes("D") ? "compare-different" : "compare-shared";
+  for (const id of ["A", "B", "C"]) {
+    assert.equal(nodes.get(id + "-P"), colorP);
+    assert.equal(edges.get(id + "-P1"), colorP);
+  }
+  for (const id of ["B-F3", "C-F3", "C-V"]) assert.equal(nodes.get(id), "compare-different");
+  for (const id of aware.report.changedIds) assert.ok(inside.has(id));
+  for (const id of session.index.subtreeNodes.get(rootIds[0])) assert.deepEqual(session.target.get(id), previous.get(id));
+  for (const id of rootIds) assert.deepEqual(session.target.get(id), previous.get(id));
+  assert.ok(aware.report.lossesAfter.taskByFamily.correspondence < aware.report.lossesBefore.taskByFamily.correspondence);
+
+}
+
+{
+  const session = createIncrementalLayoutSession("multiComparisons");
+  const before = new Map(session.target);
+  const nested = updateIncrementalLayoutSession(session, { mode: "compare", rootIds: ["A", "A-F", "B"] });
+  assert.ok(nested.task.compare.overlap);
+  assert.deepEqual(session.target, before);
+  assert.equal(nested.aware.report.acceptedActions.length, 0);
+  const colors = compareGroupColors(session.index, nested.task.compare.groups);
+  assert.ok(colors.nodes.has("A-F1") && !colors.nodes.has("C"));
+  for (const rootIds of [["A", "A", "B"], ["A", "missing", "C"]]) {
+    const invalid = updateIncrementalLayoutSession(session, { mode: "compare", rootIds });
+    assert.equal(invalid.task.valid, false);
+    assert.deepEqual(session.target, before);
+  }
+}
+
+{
+  const session = createIncrementalLayoutSession("fiveComparisons");
+  const reattached = updateIncrementalLayoutSession(session, { mode: "compare", rootIds: ["A4", "B4"] });
+  for (const { a, b } of reattached.task.compare.matches) {
+    assert.equal(session.index.nodeMap.get(a).comparisonKey, session.index.nodeMap.get(b).comparisonKey);
+  }
+}
+
+// Only the third P branch has reversed siblings; aligning it should leave
+// the reference and the already aligned peer exactly where they were.
+{
+  const session = createIncrementalLayoutSession("fiveComparisons", { optimizeBudgetMs: 5000 });
+  const rootIds = ["A1-P", "A2-P", "B1-P"];
+  const before = new Map(session.target);
+  const { aware } = updateIncrementalLayoutSession(session, { mode: "compare", rootIds });
+  assert.ok(aware.report.changedIds.length > 0);
+  const third = new Set(session.index.subtreeNodes.get("B1-P"));
+  for (const [id, point] of before) {
+    if (!third.has(id) || id === "B1-P") assert.deepEqual(session.target.get(id), point);
+  }
 }
 
 console.log("layout tests passed");

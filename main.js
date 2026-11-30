@@ -1,3 +1,5 @@
+import { createPathControls, isPathMode, showPathAnalysis } from "./pathControls.js";
+import { compareGroupColors } from "./comparisonDiff.js";
 import { datasets } from "./layout.js";
 import {
   createIncrementalLayoutSession,
@@ -8,23 +10,40 @@ import {
 
 const d3 = window.d3;
 const elements = Object.fromEntries([
-  "task-buttons", "dataset-select", "compare-controls", "compare-a", "compare-b",
-  "trace-controls", "trace-target", "policy-task", "policy-ordering",
+  "task-buttons", "dataset-select", "compare-controls", "compare-count", "slot-c", "slot-d",
+  "path-controls", "policy-task", "policy-ordering",
   "policy-alignment", "policy-objective", "policy-stop", "policy-actions",
-  "policy-region", "selection-note", "original-tree", "aware-tree",
-  "original-metrics", "aware-metrics", "aware-description", "reset-layout",
+  "policy-region", "selection-note", "aware-tree",
+  "compare-hint", "run-compare", "aware-metrics", "aware-description", "reset-layout",
   "reset-view"
 ].map((id) => [id, document.getElementById(id)]));
 
-const state = { datasetId: "shapeZoo", mode: "overview", nodeAId: null, nodeBId: null, targetId: null };
+const compareSelects = ["a", "b", "c", "d"].map(slot => document.getElementById("compare-" + slot));
+const state = { datasetId: "shapeZoo", mode: "overview", compareRoots: [null, null] };
 const viewportState = new Map();
-let nextCompareSlot = "nodeAId";
-let autoCompare = false;
-let selectionDatasetId = null;
+let comparisonHighlight = null;
+let pathHighlight = null;
 let session = createIncrementalLayoutSession(state.datasetId);
 let animation = null;
 let animationFrameId = 0;
 let latestAware = updateIncrementalLayoutSession(session, { mode: "overview" });
+
+const pathControls = createPathControls({
+  fillChoices: choices,
+  onEdit() {
+    pathHighlight = null;
+    elements["selection-note"].textContent = "路径端点已更新，等待运行。";
+    redrawCanvas();
+  },
+  onRun(paths) { runTask({ paths }); }
+});
+
+function resetPathControls() {
+  pathHighlight = null;
+  if (!isPathMode(state.mode)) return;
+  const dataset = datasets[state.datasetId];
+  pathControls.reset(state.mode, listNodes(dataset.root), dataset.suggestedPaths);
+}
 
 function copyPointMap(source) {
   return new Map([...source].map(([id, point]) => [id, { ...point }]));
@@ -82,34 +101,17 @@ function resetAllViewports() {
     camera.pointerId = null;
     camera.movedDistance = 0;
   });
-  [elements["original-tree"], elements["aware-tree"]].forEach((svgElement) => {
-    if (svgElement) {
-      svgElement.classList.remove("is-panning");
-    }
-  });
+  elements["aware-tree"].classList.remove("is-panning");
 }
 
 function isSuppressedClick(svgElement) {
   return performance.now() < getViewport(svgElement).suppressClickUntil;
 }
 
-function updateSingleCanvas(svgElement) {
-  if (svgElement === elements["aware-tree"]) {
-    const frame = captureCurrentFrame();
-    session.display = copyPointMap(frame.positions);
-    draw(svgElement, materializeDisplayLayout(frame.layout, frame.positions), frame.opacity);
-    return;
-  }
-  draw(svgElement, {
-    ...latestAware.baseline,
-    task: latestAware.task,
-    policy: latestAware.aware.policy
-  });
-}
-
-function updateVisibleCanvases() {
-  updateSingleCanvas(elements["original-tree"]);
-  updateSingleCanvas(elements["aware-tree"]);
+function redrawCanvas() {
+  const frame = captureCurrentFrame();
+  session.display = copyPointMap(frame.positions);
+  draw(elements["aware-tree"], materializeDisplayLayout(frame.layout, frame.positions), frame.opacity);
 }
 
 function installPanZoom(svgElement) {
@@ -219,37 +221,97 @@ function choices(select, nodes, selected) {
   select.value = selected ?? "";
 }
 
-function syncSelection() {
+function loadNodeChoices() {
   const nodes = listNodes(datasets[state.datasetId].root);
-  const ids = new Set(nodes.map((node) => node.id));
-  const root = datasets[state.datasetId].root;
-  const topChildren = datasets[state.datasetId].suggestedCompare
-    || (root.children || []).map((child) => child.id);
-  if (selectionDatasetId !== state.datasetId) {
-    selectionDatasetId = state.datasetId;
-    nextCompareSlot = "nodeAId";
-    state.nodeAId = topChildren[0] || nodes[0]?.id || null;
-    state.nodeBId = topChildren.find((id) => id !== state.nodeAId)
-      || nodes.find((node) => node.id !== state.nodeAId)?.id
-      || state.nodeAId;
-    state.targetId = nodes.at(-1)?.id || null;
-  }
-  for (const field of ["nodeAId", "nodeBId", "targetId"]) {
-    if (!ids.has(state[field])) state[field] = null;
-  }
-  choices(elements["compare-a"], nodes, state.nodeAId);
-  choices(elements["compare-b"], nodes, state.nodeBId);
-  choices(elements["trace-target"], nodes, state.targetId);
+  for (const select of compareSelects) choices(select, nodes, null);
+  resetPathControls();
 }
 
-function buildTask() {
-  return {
-    mode: state.mode,
-    nodeAId: state.nodeAId,
-    nodeBId: state.nodeBId,
-    targetId: state.targetId
-    ,autoCompare
-  };
+function clearComparison() {
+  state.compareRoots.fill(null);
+  comparisonHighlight = null;
+}
+
+function subtreesOverlap(a, b) {
+  const [aStart, aEnd] = session.index.subtreeRange.get(a);
+  const [bStart, bEnd] = session.index.subtreeRange.get(b);
+  return aStart <= bEnd && bStart <= aEnd;
+}
+
+function updateControls() {
+  const { mode, compareRoots } = state;
+  const count = compareRoots.length;
+  const selected = compareRoots.filter(Boolean);
+  elements["compare-controls"].hidden = mode !== "compare";
+  elements["path-controls"].hidden = !isPathMode(mode);
+  elements["compare-count"].value = String(count);
+  elements["slot-c"].hidden = count < 3;
+  elements["slot-d"].hidden = count < 4;
+  compareSelects.forEach((select, i) => { select.value = compareRoots[i] ?? ""; });
+
+  const unique = new Set(selected).size === selected.length;
+  const ready = selected.length === count && unique;
+  let message = "已选 " + selected.length + " / " + count + " 棵，选齐后点击 Compare。";
+  if (comparisonHighlight) {
+    message = "蓝色为共同部分，红色为差异。选择节点可开始下一组。";
+  } else if (!unique) {
+    message = "每个位置请选择不同的节点。";
+  } else if (ready) {
+    const overlap = selected.some((a, i) => selected.slice(i + 1).some(b => subtreesOverlap(a, b)));
+    message = overlap ? "所选子树有包含关系，点击 Compare 查看高亮，布局保持原位。"
+      : "已选好 " + count + " 棵子树，点击 Compare。";
+  }
+  elements["run-compare"].disabled = !ready;
+  elements["compare-hint"].textContent = count > 2 && !comparisonHighlight ? "A 为固定参照。" + message : message;
+  if (mode === "compare" && !comparisonHighlight) {
+    elements["selection-note"].textContent = selected.length
+      ? "待比较：" + selected.join(" ↔ ") : "等待选择 " + count + " 个子树根。";
+  }
+  for (const button of elements["task-buttons"].querySelectorAll("button")) {
+    button.setAttribute("aria-pressed", String(button.dataset.mode === mode));
+  }
+}
+
+function highlightedNodes() {
+  if (isPathMode(state.mode)) return new Set(pathHighlight ? [] : pathControls.selected());
+  if (comparisonHighlight) return comparisonHighlight.roots;
+  return new Set(state.compareRoots.filter(Boolean));
+}
+
+function buildComparisonHighlight(compare) {
+  const { groups, rootIds } = compare;
+  const roots = new Set();
+  const nodeClasses = new Map();
+  const edgeClasses = new Map();
+  const descriptions = [];
+  // Manual selections share a reference. Automatic detection returns independent pairs.
+  const selections = rootIds ? [groups] : groups.map(group => [group]);
+  for (const selection of selections) {
+    const ids = [selection[0].rootA, ...selection.map(group => group.rootB)];
+    ids.forEach(id => roots.add(id));
+    const { nodes, edges, summary } = compareGroupColors(session.index, selection);
+    for (const [id, color] of nodes) nodeClasses.set(id, color);
+    for (const [id, color] of edges) edgeClasses.set(id, color);
+    const basis = { role: "角色及父子边", structure: "拓扑结构", mixed: "角色或拓扑对应" }[summary.basis];
+    const scope = ids.length > 2 ? "蓝色为全部所选子树共有，" : "";
+    const counts = ids.map(id => id + " " + summary.differentByRoot.get(id)).join(" / ");
+    descriptions.push(ids.join(" ↔ ") + "（" + scope + "按" + basis + "着色，差异节点：" + counts + "）");
+  }
+  return { roots, nodeClasses, edgeClasses, description: descriptions.join("；") };
+}
+
+function nodeClass(id, selected) {
+  const classes = ["tree-node"];
+  if (selected.has(id)) classes.push("selected");
+  const color = pathHighlight?.nodeClasses.get(id) ?? comparisonHighlight?.nodeClasses.get(id);
+  if (color) classes.push(color);
+  return classes.join(" ");
+}
+
+function edgeClass(edge) {
+  const color = pathHighlight?.edgeClasses.get(edge.target.id) ?? comparisonHighlight?.edgeClasses.get(edge.target.id);
+  if (color) return "edge " + color;
+  return "edge";
 }
 
 function materializeDisplayLayout(layout, positions) {
@@ -307,19 +369,18 @@ function captureCurrentFrame() {
 }
 
 function updateAnimationFrame() {
-  const frame = captureCurrentFrame();
-  session.display = copyPointMap(frame.positions);
-  draw(elements["aware-tree"], materializeDisplayLayout(frame.layout, frame.positions), frame.opacity);
-  if (!animation) {
-    return;
-  }
-  const finished = performance.now() - animation.startTime >= animation.duration;
-  if (finished) {
+  if (!animation) return;
+  if (performance.now() - animation.startTime >= animation.duration) {
     session.display = copyPointMap(animation.endPositions);
     latestAware.aware = animation.endLayout;
     animation = null;
+    animationFrameId = 0;
+    draw(elements["aware-tree"], latestAware.aware);
     return;
   }
+  const frame = captureCurrentFrame();
+  session.display = copyPointMap(frame.positions);
+  draw(elements["aware-tree"], materializeDisplayLayout(frame.layout, frame.positions), frame.opacity);
   animationFrameId = requestAnimationFrame(updateAnimationFrame);
 }
 
@@ -393,17 +454,18 @@ function describeRegion(report) {
 }
 
 function handleNodeSelection(svgElement, node) {
-  autoCompare = false;
-  if (isSuppressedClick(svgElement)) {
+  if (isSuppressedClick(svgElement)) return;
+  if (isPathMode(state.mode)) {
+    pathControls.pick(node.id);
     return;
   }
-  if (state.mode === "trace") {
-    state.targetId = node.id;
-  } else if (state.mode === "compare") {
-    state[nextCompareSlot] = node.id;
-    nextCompareSlot = nextCompareSlot === "nodeAId" ? "nodeBId" : "nodeAId";
-  }
-  render();
+  state.mode = "compare";
+  if (state.compareRoots.every(Boolean)) clearComparison();
+  const slot = state.compareRoots.indexOf(null);
+  comparisonHighlight = null;
+  state.compareRoots[slot] = node.id;
+  updateControls();
+  redrawCanvas();
 }
 
 function ensureViewport(svgElement, layout) {
@@ -429,15 +491,11 @@ function draw(svgElement, layout, opacity = 1) {
   inner.attr("opacity", opacity);
   applyViewportTransform(svgElement);
   inner.selectAll("path.edge").data(layout.links, (edge) => edge.target.id).join("path")
-    .attr("class", (edge) => `edge${layout.policy.path.includes(edge.source.id) && layout.policy.path.includes(edge.target.id) ? " path-edge" : ""}`)
+    .attr("class", (edge) => edgeClass(edge))
     .attr("d", (edge) => `M${edge.source.x},${edge.source.y} L${edge.target.x},${edge.target.y}`);
-  const selected = new Set(layout.task.mode === "compare"
-    ? [state.nodeAId, state.nodeBId]
-    : layout.task.mode === "trace"
-      ? layout.policy.path
-      : []);
+  const selected = highlightedNodes();
   const nodes = inner.selectAll("g.tree-node").data(layout.nodes, (node) => node.id).join("g")
-    .attr("class", (node) => `tree-node${selected.has(node.id) ? " selected" : ""}`)
+    .attr("class", (node) => nodeClass(node.id, selected))
     .attr("transform", (node) => `translate(${node.x},${node.y})`)
     .on("pointerdown", (event) => {
       event.stopPropagation();
@@ -470,19 +528,14 @@ function drawWithoutD3(svgElement, layout, opacity = 1) {
   applyViewportTransform(svgElement);
   for (const edge of layout.links) {
     const path = create("path");
-    const onPath = layout.policy.path.includes(edge.source.id) && layout.policy.path.includes(edge.target.id);
-    path.setAttribute("class", `edge${onPath ? " path-edge" : ""}`);
+    path.setAttribute("class", edgeClass(edge));
     path.setAttribute("d", `M${edge.source.x},${edge.source.y} L${edge.target.x},${edge.target.y}`);
     inner.appendChild(path);
   }
-  const selected = new Set(layout.task.mode === "compare"
-    ? [state.nodeAId, state.nodeBId]
-    : layout.task.mode === "trace"
-      ? layout.policy.path
-      : []);
+  const selected = highlightedNodes();
   for (const node of layout.nodes) {
     const group = create("g");
-    group.setAttribute("class", `tree-node${selected.has(node.id) ? " selected" : ""}`);
+    group.setAttribute("class", nodeClass(node.id, selected));
     group.setAttribute("transform", `translate(${node.x},${node.y})`);
     const circle = create("circle");
     circle.setAttribute("r", node.radius);
@@ -504,7 +557,8 @@ function drawWithoutD3(svgElement, layout, opacity = 1) {
 }
 
 function resetSession() {
-  autoCompare = false;
+  clearComparison();
+  pathHighlight = null;
   session = createIncrementalLayoutSession(state.datasetId);
   latestAware = updateIncrementalLayoutSession(session, { mode: "overview" });
   animation = null;
@@ -515,50 +569,59 @@ function resetSession() {
   resetAllViewports();
 }
 
-function render() {
-  syncSelection();
-  if (session.datasetId !== state.datasetId) {
-    resetSession();
-  }
-  const task = buildTask();
+function runTask({ mode = state.mode, autoCompare = false, paths } = {}) {
+  const task = { mode, rootIds: [...state.compareRoots], paths, autoCompare };
   const currentFrame = captureCurrentFrame();
+  const before = session.target;
   const nextAware = updateIncrementalLayoutSession(session, task);
   latestAware = nextAware;
-
-  elements["compare-controls"].hidden = state.mode !== "compare";
-  elements["trace-controls"].hidden = state.mode !== "trace";
+  if (nextAware.task.analysis?.valid) {
+    pathHighlight = showPathAnalysis(nextAware.task.analysis, mode, before, session.target);
+  }
+  const compare = nextAware.task.compare;
+  const nested = compare?.overlap;
+  if (compare?.groups.length) {
+    clearComparison();
+    comparisonHighlight = buildComparisonHighlight(compare);
+  }
+  updateControls();
   elements["policy-task"].textContent = nextAware.task.mode;
   elements["policy-ordering"].textContent = nextAware.aware.policy.ordering;
   elements["policy-alignment"].textContent = nextAware.aware.policy.alignment;
   elements["policy-objective"].textContent = nextAware.aware.policy.objective;
-  elements["policy-stop"].textContent = nextAware.aware.report.stopReason;
+  let stop = nextAware.aware.report.stopReason;
+  if (nested) stop = "子树重叠，仅高亮";
+  else if (compare && !nextAware.task.valid) stop = "根下无可对齐的共同边，仅高亮";
+  else if (stop === "already-aligned") stop = "共同结构已对齐";
+  elements["policy-stop"].textContent = stop;
   elements["policy-actions"].textContent = describeActions(nextAware.aware.report.acceptedActions);
   elements["policy-region"].textContent = describeRegion(nextAware.aware.report);
-  elements["selection-note"].textContent = nextAware.aware.report.summary;
-  elements["aware-description"].textContent = `${taskModes[state.mode].label} · ${nextAware.aware.report.acceptedActions.length} 个接受动作`;
-  elements["original-metrics"].textContent = lossText(nextAware.baselineMetrics);
+  elements["selection-note"].textContent = comparisonHighlight
+    ? (nested ? "子树重叠，只比较结构；重叠处优先显示差异。" : autoCompare ? "全树近似检测：" : "") + comparisonHighlight.description
+    : nextAware.aware.report.summary;
+  elements["aware-description"].textContent = `${taskModes[task.mode].label} · ${nextAware.aware.report.acceptedActions.length} 个接受动作`;
   elements["aware-metrics"].textContent = lossText(nextAware.aware.metrics);
 
-  draw(elements["original-tree"], {
-    ...nextAware.baseline,
-    task: nextAware.task,
-    policy: nextAware.aware.policy
-  });
   startAnimation(nextAware, currentFrame);
-
-  for (const button of elements["task-buttons"].querySelectorAll("button")) {
-    button.setAttribute("aria-pressed", button.dataset.mode === state.mode ? "true" : "false");
-  }
 }
 
 for (const mode of Object.values(taskModes)) {
   const button = document.createElement("button");
   button.type = "button";
   button.dataset.mode = mode.id;
-  button.textContent = mode.label;
+  button.textContent = mode.id === "compare" ? "选择比较子树" : mode.label;
   button.addEventListener("click", () => {
+    const changed = mode.id !== state.mode;
+    if (changed) clearComparison();
     state.mode = mode.id;
-    render();
+    if (changed) resetPathControls();
+    if (mode.id === "overview") {
+      runTask();
+    } else {
+      updateControls();
+      if (changed && isPathMode(mode.id)) elements["selection-note"].textContent = "请选择路径端点，或填入示例。";
+      redrawCanvas();
+    }
   });
   elements["task-buttons"].appendChild(button);
 }
@@ -571,44 +634,48 @@ choices(
 elements["dataset-select"].addEventListener("change", () => {
   state.datasetId = elements["dataset-select"].value;
   resetSession();
-  render();
+  loadNodeChoices();
+  runTask({ mode: "overview" });
 });
-for (const [id, field] of [["compare-a", "nodeAId"], ["compare-b", "nodeBId"], ["trace-target", "targetId"]]) {
-  elements[id].addEventListener("change", () => {
-    autoCompare = false;
-    state[field] = elements[id].value || null;
-    if (field === "nodeAId") nextCompareSlot = "nodeBId";
-    if (field === "nodeBId") nextCompareSlot = "nodeAId";
-    render();
+elements["compare-count"].addEventListener("change", () => {
+  const count = Number(elements["compare-count"].value);
+  state.compareRoots = Array.from({ length: count }, (_, i) => state.compareRoots[i] ?? null);
+  comparisonHighlight = null;
+  updateControls();
+  redrawCanvas();
+});
+compareSelects.forEach((select, i) => {
+  select.addEventListener("change", () => {
+    comparisonHighlight = null;
+    state.compareRoots[i] = select.value || null;
+    updateControls();
+    redrawCanvas();
   });
-}
+});
+elements["run-compare"].addEventListener("click", () => runTask());
 document.getElementById("detect-similar").addEventListener("click", () => {
   const threshold = Number(document.getElementById("similarity-threshold").value);
   session.config.similarityThreshold = Math.min(1, Math.max(0.1, Number.isFinite(threshold) ? threshold : 0.7));
-  autoCompare = true;
-  render();
+  clearComparison();
+  runTask({ autoCompare: true });
 });
-for (const id of ["clear-compare", "clear-trace"]) {
-  document.getElementById(id).addEventListener("click", () => {
-    state.nodeAId = null;
-    state.nodeBId = null;
-    state.targetId = null;
-    autoCompare = false;
-    nextCompareSlot = "nodeAId";
-    render();
-  });
-}
+document.getElementById("clear-compare").addEventListener("click", () => {
+  clearComparison();
+  updateControls();
+  redrawCanvas();
+});
 elements["reset-layout"].addEventListener("click", () => {
   state.mode = "overview";
   resetSession();
-  render();
+  runTask();
 });
 elements["reset-view"].addEventListener("click", () => {
   resetAllViewports();
-  updateVisibleCanvases();
+  redrawCanvas();
 });
 window.addEventListener("resize", () => {
   resetAllViewports();
-  render();
+  redrawCanvas();
 });
-render();
+loadNodeChoices();
+runTask();

@@ -1,3 +1,6 @@
+import { pathDatasets } from "./pathExamples.js";
+import { comparisonDataset, fiveCaseDataset, multiComparisonDataset } from "./compareCases.js";
+
 export const alignmentModes = [
   { id: "center", label: "中点对齐" },
   { id: "weighted", label: "高权重节点对齐" },
@@ -720,7 +723,11 @@ export const datasets = {
         }
       ]
     }
-  }
+  },
+  [comparisonDataset.id]: comparisonDataset,
+  [fiveCaseDataset.id]: fiveCaseDataset,
+  [multiComparisonDataset.id]: multiComparisonDataset,
+  ...pathDatasets
 };
 
 function cloneTree(node) {

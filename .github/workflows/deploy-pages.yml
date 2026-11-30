@@ -32,8 +32,7 @@ jobs:
           mkdir site
           cp index.html site/
           cp style.css site/
-          cp main.js site/
-          cp layout.js site/
+          cp ./*.js site/
           touch site/.nojekyll
 
       - name: Upload Pages artifact

@@ -1,4 +1,6 @@
 import { buildLayout, datasets } from "./layout.js";
+import { analyzePaths } from "./pathAnalysis.js";
+import { prepareLayoutGroups } from "./comparisonDiff.js";
 import { createStructureMatcher } from "./structureMatching.js";
 
 export const taskModes = {
@@ -12,16 +14,28 @@ export const taskModes = {
   compare: {
     id: "compare",
     label: "Compare",
-    ordering: "优先尝试 sibling swap / insertion 让目标分支更适合并置比较",
-    alignment: "允许局部 anchor(alpha) 偏向比较分支",
-    objective: "优先对应结构外形一致，兼顾邻近性与布局稳定"
+    ordering: "在选中子树内部调整对应分支的兄弟顺序",
+    alignment: "固定所选根，调整共同骨架的相对位置",
+    objective: "仅接受改善共同结构对齐且降低总损失的移动"
   },
   trace: {
     id: "trace",
-    label: "Trace",
+    label: "单路径追踪",
     ordering: "优先让路径孩子位于更清晰的位置",
     alignment: "优先让路径父子更连续",
-    objective: "min continuity + ambiguity + tidy + movement"
+    objective: "减小沿路径行进方向的转角"
+  },
+  pathRelation: {
+    id: "pathRelation", label: "多路径关系分析",
+    ordering: "沿共享段连续排列，在分歧处展开各支",
+    alignment: "对齐共享边，为分歧方向留出间隔",
+    objective: "减少共享段弯折，提高分歧处方向和间距的可辨性"
+  },
+  pathPattern: {
+    id: "pathPattern", label: "路径分支模式比较",
+    ordering: "参照第一条路径，尝试对齐对应侧枝与路径延伸方向",
+    alignment: "比较等步节点相对起点的水平位置和侧枝的相对形状",
+    objective: "减少对应步和共同分支的形状、位置与顺序差异"
   }
 };
 
@@ -50,6 +64,8 @@ export const defaultConfig = {
   epsilon: 1e-4,
   numericTolerance: 1e-6,
   thetaMinDegrees: 15,
+  pathForkAngleDegrees: 60,
+  pathForkSpacing: 2,
   lambdaCenter: 0.1,
   lambdaSpace: 0.05,
   lambdaMove: 0.03,
@@ -57,7 +73,9 @@ export const defaultConfig = {
   animationDurationMs: 800,
   taskProfiles: {
     compare: { correspondence: 2, alignment: 1.2, ordering: 0.8, proximity: 0.35 },
-    trace: { straightness: 3, continuity: 1, ambiguity: 0.3 }
+    trace: { straightness: 0.7, continuity: 5, ambiguity: 0.2 },
+    pathRelation: { straightness: 0.25, continuity: 1, sharedTurn: 4, sharedOffset: 1.5, separation: 4 },
+    pathPattern: { stepOffset: 3, correspondence: 1.5, alignment: 1.5, ordering: 1.5 }
   }
 };
 
@@ -128,6 +146,7 @@ function createIndex(root, baseline) {
     const children = (node.children || []).map((child) => child.id);
     const info = {
       id: node.id,
+      comparisonKey: node.comparisonKey,
       label: node.label || node.id,
       parentId,
       children,
@@ -261,10 +280,6 @@ function pathBetweenAncestorAndNode(index, ancestorId, nodeId) {
   return null;
 }
 
-function pathToRoot(index, nodeId) {
-  return pathBetweenAncestorAndNode(index, index.rootId, nodeId) || [];
-}
-
 function treeDistance(index, leftId, rightId) {
   const pivot = lca(index, leftId, rightId);
   if (!pivot) {
@@ -308,114 +323,103 @@ function resolveTask(index, rawTask, config) {
   }
 
   if (mode === "compare") {
-    const detected = rawTask.autoCompare
-      ? index.structureMatcher.detect(config.similarityThreshold, config.minimumSimilarNodes) : null;
-    if (detected?.length) rawTask = { ...rawTask, nodeAId: detected[0].rootA, nodeBId: detected[0].rootB };
-    const nodeA = getNode(index, rawTask?.nodeAId);
-    const nodeB = getNode(index, rawTask?.nodeBId);
-    if (!nodeA || !nodeB || nodeA.id === nodeB.id) {
+    const auto = Boolean(rawTask.autoCompare);
+    const detected = auto ? index.structureMatcher.detect(config.similarityThreshold, config.minimumSimilarNodes) : null;
+    const rootIds = auto
+      ? (detected.length ? [detected[0].rootA, detected[0].rootB] : [])
+      : (rawTask.rootIds ?? [rawTask.nodeAId, rawTask.nodeBId]);
+    if (!Array.isArray(rootIds) || rootIds.length < 2 || rootIds.length > 4 ||
+        new Set(rootIds).size !== rootIds.length || rootIds.some(id => !getNode(index, id))) {
       return {
-        mode,
-        kind: "Compare",
-        valid: false,
-        stopReason: "missing-correspondence",
+        mode, kind: "Compare", valid: false, stopReason: "missing-correspondence",
         focus: { seeds: [], source: "selection", revision: 0 },
-        summary: "请选择两个不同的比较子树根。"
+        summary: auto ? "未发现达到阈值的子树对。" : "请选择 2 至 4 个不同的子树根。"
       };
     }
-    if (isAncestor(index, nodeA.id, nodeB.id) || isAncestor(index, nodeB.id, nodeA.id)) {
-      return {
-        mode,
-        kind: "Compare",
-        valid: false,
-        stopReason: "missing-correspondence",
-        focus: { seeds: [nodeA.id, nodeB.id], source: "selection", revision: 0 },
-        summary: "Compare 需要互不包含的两个子树。"
-      };
-    }
-    const pivot = lca(index, nodeA.id, nodeB.id);
-    const pathA = pathBetweenAncestorAndNode(index, pivot, nodeA.id);
-    const pathB = pathBetweenAncestorAndNode(index, pivot, nodeB.id);
-    const branchAId = pathA?.[1];
-    const branchBId = pathB?.[1];
-    const groups = detected || [index.structureMatcher.match(nodeA.id, nodeB.id)];
-    const matches = groups.flatMap(group => group.matches);
-    if (!pivot || !branchAId || !branchBId || matches.length === 0) {
-      return {
-        mode,
-        kind: "Compare",
-        valid: false,
-        stopReason: "missing-correspondence",
-        focus: { seeds: [nodeA.id, nodeB.id], source: "selection", revision: 0 },
-        summary: "当前选择无法生成有效的比较对应。"
-      };
-    }
+    const [rootA, rootB] = rootIds;
+    const overlap = !auto && rootIds.some((a, i) =>
+      rootIds.slice(i + 1).some(b => isAncestor(index, a, b) || isAncestor(index, b, a)));
+    const groups = auto ? detected : prepareLayoutGroups(index,
+      rootIds.slice(1).map(id => index.structureMatcher.match(rootA, id)));
+    const paths = groups.flatMap(({rootA, rootB}) => {
+      const ancestor = lca(index, rootA, rootB);
+      return [pathBetweenAncestorAndNode(index, ancestor, rootA), pathBetweenAncestorAndNode(index, ancestor, rootB)];
+    });
+    const pivot = rootIds.reduce((ancestor, id) => lca(index, ancestor, id));
+    const branches = rootIds.map(id => pathBetweenAncestorAndNode(index, pivot, id)[1]);
+    const matches = groups.flatMap(group => group.layoutMatches ?? group.matches);
+    const valid = !overlap && (auto || matches.some(match => match.relativeDepth > 0));
+    let summary = groups.map(group => group.rootA + " ↔ " + group.rootB +
+      " (" + Math.round(group.similarity * 100) + "% 拓扑相似度)").join("，");
+    if (overlap) summary += "：选区包含重叠节点，仅比较结构。";
+    else if (!valid) summary += "：根下没有可对齐的共同边，仅比较结构。";
+    else summary += auto ? "：全树近似检测。" : "：比较共同结构。";
     return {
-      mode,
-      kind: "Compare",
-      valid: true,
+      mode, kind: "Compare", valid,
+      stopReason: valid ? undefined : "missing-correspondence",
       compare: {
-        rootA: nodeA.id,
-        rootB: nodeB.id,
-        lcaId: pivot,
-        branchAId,
-        branchBId,
-        groups,
-        paths: groups.flatMap(group => {
-          const ancestor = lca(index, group.rootA, group.rootB);
-          return [pathBetweenAncestorAndNode(index, ancestor, group.rootA), pathBetweenAncestorAndNode(index, ancestor, group.rootB)];
-        }),
-        matches
+        rootIds: auto ? null : [...rootIds], rootA, rootB, overlap,
+        lcaId: pivot, branchAId: branches[0], branchBId: branches[1],
+        groups, paths, matches
       },
       focus: {
         seeds: [...new Set(matches.flatMap(match => [match.a, match.b]))],
-        source: "selection",
-        revision: 0
+        source: "selection", revision: 0
       },
-      summary: `${rawTask.autoCompare ? "全树近似检测" : "结构匹配"}：${groups.map(group => `${group.rootA} ↔ ${group.rootB} (${Math.round(group.similarity * 100)}%，共同 ${group.matches.length} 节点)`).join("；")}。保留未匹配分支。`
+      summary
     };
   }
 
-  const endNode = getNode(index, rawTask?.targetId);
-  if (!endNode) {
-    return {
-      mode,
-      kind: "Trace",
-      valid: false,
-      stopReason: "unsupported-path",
-      focus: { seeds: [], source: "selection", revision: 0 },
-      summary: "请选择路径终点。"
-    };
+  const endpoints = rawTask.paths ?? (mode === "trace" ? [[index.rootId, rawTask.targetId]] : []);
+  const analysis = analyzePaths(index, endpoints, mode);
+  const kind = { trace: "Trace", pathRelation: "PathRelation", pathPattern: "PathPattern" }[mode];
+  if (!analysis.valid) {
+    return { mode, kind, valid: false, analysis, stopReason: "unsupported-path",
+      focus: { seeds: [], source: "selection", revision: 0 }, summary: analysis.message };
   }
-  const fullPath = pathToRoot(index, endNode.id);
-  if (!fullPath.length) {
-    return {
-      mode,
-      kind: "Trace",
-      valid: false,
-      stopReason: "unsupported-path",
-      focus: { seeds: [], source: "selection", revision: 0 },
-      summary: "当前节点无法恢复根到节点的路径。"
-    };
+  const path = analysis.paths[0];
+  const optimizePath = path.slice(-Math.max(1, config.traceOptimizeWindow + 1));
+  const activePaths = mode === "trace" ? [optimizePath] : analysis.paths;
+  // Tree parent/child orientation is independent of the user's traversal direction.
+  const pathChildren = new Map();
+  for (const route of activePaths) {
+    for (let i = 1; i < route.length; i++) {
+      const x = route[i - 1], y = route[i];
+      const [parent, child] = index.parent.get(y) === x ? [x, y] : [y, x];
+      if (!pathChildren.has(parent)) pathChildren.set(parent, new Set());
+      pathChildren.get(parent).add(child);
+    }
   }
-  const optimizePath = fullPath.slice(Math.max(0, fullPath.length - (config.traceOptimizeWindow + 1)));
-  return {
-    mode,
-    kind: "Trace",
-    valid: true,
-    trace: {
-      start: fullPath[0],
-      end: endNode.id,
-      path: fullPath,
-      optimizePath
-    },
-    focus: {
-      seeds: optimizePath,
-      source: "path-selection",
-      revision: 0
-    },
-    summary: `追踪 ${fullPath.join(" → ")}。`
+  return { mode, kind, valid: true, analysis, pathChildren,
+    trace: mode === "trace" ? { start: path[0], end: path.at(-1), path, optimizePath } : undefined,
+    patternGroups: mode === "pathPattern" ? patternGroups(index, analysis) : undefined,
+    focus: { seeds: [...new Set(activePaths.flat())], source: "path-selection", revision: 0 },
+    summary: analysis.paths.map((route, i) => "P" + (i + 1) + " " + route.join(" → ")).join(" / ")
   };
+}
+
+// The matched lateral subtrees and the continuation along each path share
+// one child order at each step. Feed both into the existing compare terms.
+function patternGroups(index, analysis) {
+  const result = analysis.sideGroups.flatMap(side => side.groups);
+  const paths = analysis.paths;
+  for (const step of analysis.steps) {
+    const rootA = step.nodes[0];
+    for (let j = 1; j < step.nodes.length; j++) {
+      const rootB = step.nodes[j];
+      if (rootA == null || rootB == null || rootA === rootB) continue;
+      const children = [];
+      for (const d of [-1, 1]) {
+        const a = paths[0][step.index + d], b = paths[j][step.index + d];
+        if (index.parent.get(a) === rootA && index.parent.get(b) === rootB) children.push({ a, b });
+      }
+      for (const side of step.groups) children.push({ a: side.roots[0], b: side.roots[j] });
+      if (!children.length) continue;
+      const matches = [{ a: rootA, b: rootB }, ...children].map(pair => ({ ...pair, rootA, rootB }));
+      result.push({rootA, rootB, matches});
+    }
+  }
+  return result;
 }
 
 function buildRegion(index, task, config) {
@@ -432,36 +436,20 @@ function buildRegion(index, task, config) {
 
   const editableParents = new Set();
   if (task.kind === "Compare") {
-    editableParents.add(task.compare.lcaId);
-    for (const path of task.compare.paths) {
-      path.slice(0, -1).forEach((id) => editableParents.add(id));
+    // Keep selected roots anchored and all unselected subtrees outside the
+    // movement closure, even if the selections have a distant common ancestor.
+    const fixedReference = task.compare.rootIds?.length > 2;
+    for (const { a, b } of task.compare.matches) {
+      if (!fixedReference && getNode(index, a).children.length) editableParents.add(a);
+      if (getNode(index, b).children.length) editableParents.add(b);
     }
-    for (const match of task.compare.matches) {
-      const nodeA = getNode(index, match.a);
-      const nodeB = getNode(index, match.b);
-      if (nodeA.children.length) {
-        editableParents.add(nodeA.id);
-      }
-      if (nodeB.children.length) {
-        editableParents.add(nodeB.id);
-      }
-      let current = nodeA.parentId;
-      while (current && current !== task.compare.lcaId && isAncestor(index, task.compare.rootA, current)) {
-        editableParents.add(current);
-        current = index.parent.get(current) || null;
-      }
-      current = nodeB.parentId;
-      while (current && current !== task.compare.lcaId && isAncestor(index, task.compare.rootB, current)) {
-        editableParents.add(current);
-        current = index.parent.get(current) || null;
+  } else if (task.pathChildren) {
+    for (const parent of task.pathChildren.keys()) editableParents.add(parent);
+    for (const group of task.patternGroups || []) {
+      for (const { b } of group.layoutMatches || group.matches) {
+        if (getNode(index, b).children.length) editableParents.add(b);
       }
     }
-  } else if (task.kind === "Trace") {
-    task.trace.optimizePath.slice(0, -1).forEach((id) => {
-      if (getNode(index, id)?.children.length) {
-        editableParents.add(id);
-      }
-    });
   }
 
   // Admit complete movement closures. If an ancestor is too large, try
@@ -535,9 +523,7 @@ function buildMetricTerms(index, task, region, config) {
     if (terms.length >= config.maxMetricTerms) {
       return;
     }
-    const weightBase = task.kind === "Compare"
-      ? config.taskProfiles.compare[family] || 0
-      : config.taskProfiles.trace[family] || 0;
+    const weightBase = config.taskProfiles[task.mode][family] || 0;
     const q = getFocusWeight(index, task.focus.seeds, support, config);
     if (weightBase <= 0 || q <= 0) {
       return;
@@ -555,59 +541,70 @@ function buildMetricTerms(index, task, region, config) {
     });
   };
 
-  if (task.kind === "Compare") {
-    const matchLookup = new Map(task.compare.matches.map((match) => [match.a, match.b]));
-    // The design doc does not define a direct subtree-proximity term; the demo keeps
-    // one lightweight proxy so compare interactions visibly reward adjacency.
-    for (const group of task.compare.groups) {
-      addTerm("proximity", [group.rootA, group.rootB], { rootA: group.rootA, rootB: group.rootB });
-    }
-    for (const match of task.compare.matches) {
-      addTerm("correspondence", [match.a, match.b, match.rootA, match.rootB], match);
-      const parentA = index.parent.get(match.a);
-      const parentB = index.parent.get(match.b);
-      if (parentA && parentB && matchLookup.get(parentA) === parentB) {
+  if (task.compare || task.patternGroups) {
+    for (const group of task.patternGroups || task.compare.groups) {
+      const matches = group.layoutMatches ?? group.matches;
+      const mapping = new Map(matches.map(({ a, b }) => [a, b]));
+      const siblings = new Map();
+      if (task.compare) addTerm("proximity", [group.rootA, group.rootB], { rootA: group.rootA, rootB: group.rootB });
+      for (const match of matches) {
+        addTerm("correspondence", [match.a, match.b, match.rootA, match.rootB], match);
+        const parentA = index.parent.get(match.a), parentB = index.parent.get(match.b);
+        if (!parentA || !parentB || mapping.get(parentA) !== parentB) continue;
         addTerm("alignment", [match.a, match.b, parentA, parentB], { ...match, parentA, parentB });
+        if (!siblings.has(parentA)) siblings.set(parentA, []);
+        siblings.get(parentA).push(match);
       }
-    }
-
-    const parentPairs = new Map();
-    for (const match of task.compare.matches) {
-      const parentA = index.parent.get(match.a);
-      const parentB = index.parent.get(match.b);
-      if (!parentA || !parentB || matchLookup.get(parentA) !== parentB) {
-        continue;
-      }
-      const key = `${parentA}__${parentB}`;
-      const list = parentPairs.get(key) || [];
-      list.push(match);
-      parentPairs.set(key, list);
-    }
-    for (const [key, matches] of parentPairs) {
-      if (matches.length >= 2) {
-        const [parentA, parentB] = key.split("__");
-        addTerm(
-          "ordering",
-          [parentA, parentB, ...matches.flatMap((match) => [match.a, match.b])],
-          { parentA, parentB, matches }
-        );
+      for (const [parentA, children] of siblings) {
+        if (children.length < 2) continue;
+        const parentB = mapping.get(parentA);
+        addTerm("ordering", [parentA, parentB, ...children.flatMap(m => [m.a, m.b])],
+          { parentA, parentB, matches: children });
       }
     }
   }
 
-  if (task.kind === "Trace") {
-    const path = task.trace.path;
-    for (let indexInPath = 0; indexInPath <= path.length - 3; indexInPath += 1) {
-      const triplet = path.slice(indexInPath, indexInPath + 3);
-      addTerm("continuity", triplet, { triplet });
+  if (task.kind === "PathPattern") {
+    const roots = task.analysis.paths.map(path => path[0]);
+    for (const { nodes } of task.analysis.steps.slice(1)) {
+      for (let j = 1; j < nodes.length; j++) {
+        if (nodes[0] == null || nodes[j] == null) continue;
+        const [a, b] = [nodes[0], nodes[j]];
+        addTerm("stepOffset", [a, b, roots[0], roots[j]], {a, b, rootA: roots[0], rootB: roots[j]});
+      }
     }
-    for (let indexInPath = 0; indexInPath < path.length - 1; indexInPath += 1) {
-      const parentId = path[indexInPath];
-      const childId = path[indexInPath + 1];
-      addTerm("straightness", [parentId, childId], { parentId, childId });
-      const siblings = getNode(index, parentId).children.filter((id) => id !== childId);
-      if (siblings.length) {
-        addTerm("ambiguity", [parentId, childId, ...siblings], { parentId, childId, siblings });
+  } else if (task.pathChildren) {
+    const routes = task.trace ? [task.trace.optimizePath] : task.analysis.paths;
+    for (const path of routes) {
+      for (let i = 2; i < path.length; i++) {
+        const triplet = path.slice(i - 2, i + 1);
+        addTerm("continuity", triplet, { triplet });
+      }
+    }
+    for (const [parentId, children] of task.pathChildren) {
+      for (const childId of children) {
+        const siblings = getNode(index, parentId).children.filter(id => id !== childId);
+        addTerm("straightness", [parentId, childId], {parentId, childId});
+        if (task.trace && siblings.length) addTerm("ambiguity", [parentId, childId, ...siblings], {parentId, childId, siblings});
+      }
+    }
+    if (task.kind === "PathRelation") {
+      for (const { nodes } of task.analysis.sharedSegments) {
+        for (let i = 1; i < nodes.length; i++) {
+          const parentId = nodes[i-1], childId = nodes[i];
+          addTerm("sharedOffset", [parentId, childId], {parentId, childId});
+          if (i < 2) continue;
+          const triplet = nodes.slice(i - 2, i + 1);
+          addTerm("sharedTurn", triplet, { triplet });
+        }
+      }
+      for (const { id, neighbors } of task.analysis.junctions) {
+        for (let i = 0; i < neighbors.length; i++) {
+          for (let j = i + 1; j < neighbors.length; j++) {
+            const a = neighbors[i], b = neighbors[j];
+            addTerm("separation", [id, a, b], {id, a, b});
+          }
+        }
       }
     }
   }
@@ -733,26 +730,33 @@ function layoutEditableGeometry(index, nodeId, snapshotPositions, policy, editab
   return { positionsRel, contour };
 }
 
-function relayoutLocal(index, snapshotPositions, policy, region, config) {
-  const candidate = copyPointMap(snapshotPositions);
-  const rigidCache = new Map();
-  for (const blockRoot of region.blockRoots) {
-    const geometry = layoutEditableGeometry(
-      index,
-      blockRoot,
-      snapshotPositions,
-      policy,
-      region.editableParents,
-      config,
-      rigidCache
+// Repack only the parents whose effective layout policy actually changed.
+// Work upwards so that each parent sees the final contour of its children.
+function relayoutChangedParents(index, positions, policy, nextPolicy, action, config) {
+  const next = copyPointMap(positions);
+  const changes = action.changes || [action];
+  const parents = [...new Set(changes.map(change => change.parentId))];
+  parents.sort((a, b) => index.depth.get(b) - index.depth.get(a));
+  for (const id of parents) {
+    const oldOrder = getPolicyChildren(index, policy, id);
+    const order = getPolicyChildren(index, nextPolicy, id);
+    if (order.length < 2) continue;
+    const gapChanged = order.slice(1).some((right, i) =>
+      getGapExtra(policy, order[i], right) !== getGapExtra(nextPolicy, order[i], right)
     );
-    const anchorPoint = snapshotPositions.get(blockRoot);
-    for (const [nodeId, relX] of geometry.positionsRel.entries()) {
-      const current = candidate.get(nodeId);
-      candidate.set(nodeId, { x: anchorPoint.x + relX, y: current.y });
+    if (!gapChanged && sameOrder(oldOrder, order) && policy.anchor.get(id) === nextPolicy.anchor.get(id)) {
+      continue;
     }
+    const geometry = layoutEditableGeometry(index, id, next, nextPolicy, new Set([id]), config, new Map());
+    const anchorX = next.get(id).x;
+    for (const [nodeId, offset] of geometry.positionsRel) next.get(nodeId).x = anchorX + offset;
   }
-  return candidate;
+  return next;
+}
+
+function compareShapeCost(loss) {
+  const { correspondence = 0, alignment = 0, ordering = 0 } = loss.taskByFamily;
+  return correspondence + alignment + ordering;
 }
 
 function orientation(ax, ay, bx, by, cx, cy) {
@@ -962,7 +966,7 @@ function vectorAngle(left, right) {
 
 function evaluateTerm(index, positions, policy, term, context) {
   const sX = context.sX;
-  if (term.family === "correspondence") {
+  if (term.family === "correspondence" || term.family === "stepOffset") {
     const { a, b } = term.payload;
     const localA = positions.get(a).x - positions.get(term.payload.rootA).x;
     const localB = positions.get(b).x - positions.get(term.payload.rootB).x;
@@ -1006,16 +1010,20 @@ function evaluateTerm(index, positions, policy, term, context) {
     return comparisons ? disagreements / comparisons : 0;
   }
 
-  if (term.family === "straightness") {
+  if (term.family === "straightness" || term.family === "sharedOffset") {
     return Math.log1p(Math.abs(positions.get(term.payload.parentId).x - positions.get(term.payload.childId).x) / sX);
   }
-  if (term.family === "continuity") {
-    const [parentId, nodeId, childId] = term.payload.triplet;
-    const incoming = getEdgeSegment(index, positions, parentId, nodeId);
-    const outgoing = getEdgeSegment(index, positions, nodeId, childId);
-    const inVector = { x: incoming.x2 - incoming.x1, y: incoming.y2 - incoming.y1 };
-    const outVector = { x: outgoing.x2 - outgoing.x1, y: outgoing.y2 - outgoing.y1 };
-    return vectorAngle(inVector, outVector) / Math.PI;
+  if (term.family === "continuity" || term.family === "sharedTurn") {
+    const [a, b, c] = term.payload.triplet.map(id => positions.get(id));
+    return vectorAngle({x: b.x - a.x, y: b.y - a.y}, {x: c.x - b.x, y: c.y - b.y}) / Math.PI;
+  }
+  if (term.family === "separation") {
+    const { id, a, b } = term.payload;
+    const center = positions.get(id), p = positions.get(a), q = positions.get(b);
+    const angle = vectorAngle({x:p.x-center.x,y:p.y-center.y}, {x:q.x-center.x,y:q.y-center.y});
+    const angleDeficit = Math.max(0, 1 - angle / (context.config.pathForkAngleDegrees * Math.PI / 180));
+    const spacingDeficit = Math.max(0, 1 - Math.hypot(p.x - q.x, p.y - q.y) / (context.config.pathForkSpacing * sX));
+    return (angleDeficit + spacingDeficit) / 2;
   }
 
   if (term.family === "ambiguity") {
@@ -1117,7 +1125,7 @@ function evaluate(index, positions, policy, problem) {
     ? orderTerms.reduce((sum, value) => sum + value, 0) / orderTerms.length
     : 0;
 
-  const comparing = problem.task.kind === "Compare";
+  const comparing = problem.task.kind === "Compare" || problem.task.kind === "PathPattern";
   const J = task
     + problem.config.lambdaCenter * (comparing ? problem.config.compareCenterScale : 1) * center
     + problem.config.lambdaSpace * space
@@ -1128,19 +1136,7 @@ function evaluate(index, positions, policy, problem) {
 }
 
 function getFocusedChildren(task, parentId) {
-  if (task.kind === "Compare") {
-    return task.compare.paths.flatMap((path) => {
-      const offset = path.indexOf(parentId);
-      return offset >= 0 && offset < path.length - 1 ? [path[offset + 1]] : [];
-    });
-  }
-  if (task.kind === "Trace") {
-    const indexInPath = task.trace.path.indexOf(parentId);
-    if (indexInPath >= 0 && indexInPath < task.trace.path.length - 1) {
-      return [task.trace.path[indexInPath + 1]];
-    }
-  }
-  return [];
+  return [...(task.pathChildren?.get(parentId) || [])];
 }
 
 function generateActions(index, policy, positions, problem) {
@@ -1168,37 +1164,70 @@ function generateActions(index, policy, positions, problem) {
     }
   };
 
-  if (problem.task.kind === "Trace") {
-    const changes = parents.flatMap(parentId => {
-      const childId = getFocusedChildren(problem.task, parentId)[0];
+  if (problem.task.kind === "PathRelation") {
+    for (const junction of problem.task.analysis.junctions) {
+      const parentId = junction.id;
+      if (!problem.region.editableParents.has(parentId)) continue;
       const order = getPolicyChildren(index, policy, parentId);
-      if (!childId || order.length < 2) return [];
+      const exits = order.filter(id => junction.neighbors.includes(id));
+      if (exits.length < 2) continue;
+      // Spread selected branches through available sibling slots, preserving
+      // their previous left/right order and the order of intervening context.
+      const context = order.filter(id => !exits.includes(id));
+      const spread = Array(order.length);
+      exits.forEach((id, i) => { spread[Math.round(i * (order.length - 1) / (exits.length - 1))] = id; });
+      let j = 0;
+      for (let i = 0; i < spread.length; i++) if (spread[i] === undefined) spread[i] = context[j++];
+      const changes = [];
+      if (getNode(index, parentId).orderPolicy !== "fixed" && !sameOrder(order, spread)) {
+        changes.push({ type: "reorder", parentId, order: spread });
+      }
+      if ((policy.anchor.get(parentId) ?? 0.5) !== 0.5) changes.push({ type: "anchor", parentId, alpha: 0.5 });
+      if (changes.length) push({ family: "order", type: "joint", changes });
+    }
+  }
+  if (problem.task.pathChildren && !problem.task.patternGroups) {
+    const changes = parents.flatMap(parentId => {
+      const targets = getFocusedChildren(problem.task, parentId);
+      const order = getPolicyChildren(index, policy, parentId);
+      if (!targets.length || order.length < 2) return [];
       const first = positions.get(order[0]).x, last = positions.get(order.at(-1)).x;
-      return [{ type: "anchor", parentId, alpha: clamp((positions.get(childId).x - first) / Math.max(last - first, 1e-9), 0, 1) }];
+      const targetX = targets.reduce((sum, id) => sum + positions.get(id).x, 0) / targets.length;
+      return [{ type: "anchor", parentId, alpha: clamp((targetX - first) / Math.max(last - first, 1e-9), 0, 1) }];
     });
     if (changes.length) push({ family: "anchor", type: "joint", changes });
   }
-  if (problem.task.kind === "Compare") {
-    const changes = [];
-    const mapping = new Map(problem.task.compare.matches.map(match => [match.a, match.b]));
-    for (const { a, b } of problem.task.compare.matches) {
-      if (!problem.region.editableParents.has(a) || !problem.region.editableParents.has(b)) continue;
-      const ac = getPolicyChildren(index, policy, a), bc = getPolicyChildren(index, policy, b);
-      if (!ac.length || !bc.length) continue;
-      const alpha = ((policy.anchor.get(a) ?? 0.5) + (policy.anchor.get(b) ?? 0.5)) / 2;
-      changes.push({ type: "anchor", parentId: a, alpha }, { type: "anchor", parentId: b, alpha });
-      const common = ac.map(id => mapping.get(id)).filter(id => bc.includes(id));
-      const order = [...common, ...bc.filter(id => !common.includes(id))];
-      if (getNode(index, b).orderPolicy !== "fixed") changes.push({ type: "reorder", parentId: b, order });
-      for (let i = 1; i < ac.length; i++) {
-        const left = mapping.get(ac[i - 1]), right = mapping.get(ac[i]);
-        if (!left || !right || order.indexOf(right) !== order.indexOf(left) + 1) continue;
-        const gapExtra = (getGapExtra(policy, ac[i - 1], ac[i]) + getGapExtra(policy, left, right)) / 2;
-        changes.push({ type: "gap", parentId: a, leftId: ac[i - 1], rightId: ac[i], gapExtra },
-          { type: "gap", parentId: b, leftId: left, rightId: right, gapExtra });
+  if (problem.task.compare || problem.task.patternGroups) {
+    const keepReference = !!problem.task.patternGroups || problem.task.compare.rootIds?.length > 2;
+    for (const group of problem.task.patternGroups || problem.task.compare.groups) {
+      const changes = [];
+      const matches = group.layoutMatches ?? group.matches;
+      const mapping = new Map(matches.map(match => [match.a, match.b]));
+      for (const { a, b } of matches) {
+        if (!problem.region.editableParents.has(b) || (!keepReference && !problem.region.editableParents.has(a))) continue;
+        const ac = getPolicyChildren(index, policy, a), bc = getPolicyChildren(index, policy, b);
+        if (!ac.length || !bc.length) continue;
+        const alphaA = policy.anchor.get(a) ?? 0.5, alphaB = policy.anchor.get(b) ?? 0.5;
+        const alpha = keepReference ? alphaA : (alphaA + alphaB) / 2;
+        if (alpha !== alphaA) changes.push({ type: "anchor", parentId: a, alpha });
+        if (alpha !== alphaB) changes.push({ type: "anchor", parentId: b, alpha });
+        const common = ac.map(id => mapping.get(id)).filter(id => bc.includes(id));
+        const slots = new Set(common);
+        let next = 0;
+        const order = getNode(index, b).orderPolicy === "fixed" ? bc
+          : bc.map(id => slots.has(id) ? common[next++] : id);
+        if (order.some((id, i) => id !== bc[i])) changes.push({ type: "reorder", parentId: b, order });
+        for (let i = 1; i < ac.length; i++) {
+          const left = mapping.get(ac[i - 1]), right = mapping.get(ac[i]);
+          if (!left || !right || order.indexOf(right) !== order.indexOf(left) + 1) continue;
+          const gapA = getGapExtra(policy, ac[i - 1], ac[i]), gapB = getGapExtra(policy, left, right);
+          const gapExtra = keepReference ? gapA : (gapA + gapB) / 2;
+          if (gapExtra !== gapA) changes.push({ type: "gap", parentId: a, leftId: ac[i - 1], rightId: ac[i], gapExtra });
+          if (gapExtra !== gapB) changes.push({ type: "gap", parentId: b, leftId: left, rightId: right, gapExtra });
+        }
       }
+      if (changes.length) push({ family: "anchor", type: "joint", changes });
     }
-    if (changes.length) push({ family: "anchor", type: "joint", changes });
   }
 
   for (const family of priority) {
@@ -1207,26 +1236,6 @@ function generateActions(index, policy, positions, problem) {
       const order = getPolicyChildren(index, policy, parentId);
       const focusedChildren = getFocusedChildren(problem.task, parentId);
       if (family === "order" && node.orderPolicy !== "fixed" && order.length > 1) {
-        if (problem.task.kind === "Compare" && parentId === problem.task.compare.lcaId) {
-          const firstIndex = order.indexOf(problem.task.compare.branchAId);
-          const secondIndex = order.indexOf(problem.task.compare.branchBId);
-          if (firstIndex >= 0 && secondIndex >= 0 && Math.abs(firstIndex - secondIndex) > 1) {
-            push({
-              family,
-              type: "insert",
-              parentId,
-              childId: problem.task.compare.branchBId,
-              toIndex: firstIndex + 1
-            });
-            push({
-              family,
-              type: "insert",
-              parentId,
-              childId: problem.task.compare.branchAId,
-              toIndex: secondIndex
-            });
-          }
-        }
         focusedChildren.forEach((childId) => {
           const currentIndex = order.indexOf(childId);
           if (currentIndex < 0) {
@@ -1385,6 +1394,10 @@ function optimizeLocal(problem) {
   let stopReason = problem.region.stopReason || "no-improvement";
 
   for (let scan = 0; scan < problem.config.maxScans; scan += 1) {
+    if (problem.task.kind === "Compare" && compareShapeCost(bestLoss) <= problem.config.numericTolerance) {
+      stopReason = "already-aligned";
+      break;
+    }
     const actions = generateActions(problem.index, bestPolicy, bestPositions, problem);
     let accepted = false;
     for (const action of actions) {
@@ -1435,7 +1448,7 @@ function optimizeLocal(problem) {
       }
 
       const candidatePolicy = applyAction(problem.index, bestPolicy, action);
-      const candidatePositions = relayoutLocal(problem.index, bestPositions, candidatePolicy, problem.region, problem.config);
+      const candidatePositions = relayoutChangedParents(problem.index, bestPositions, bestPolicy, candidatePolicy, action, problem.config);
       evaluatedCount += 1;
       const feasibility = checkHardConstraints(problem.index, candidatePositions, candidatePolicy, problem.region, problem.config);
       if (!feasibility.ok) {
@@ -1443,7 +1456,17 @@ function optimizeLocal(problem) {
         continue;
       }
       const candidateLoss = evaluate(problem.index, candidatePositions, candidatePolicy, problem);
+      const improvesShape = problem.task.kind !== "Compare" ||
+        compareShapeCost(candidateLoss) < compareShapeCost(bestLoss) - problem.config.numericTolerance;
+      const requiredFamilies = problem.task.kind === "Trace" ? ["continuity"]
+        : problem.task.kind === "PathRelation" ? ["sharedTurn", "separation"] : [];
+      const pathImproves = !problem.task.pathChildren || (
+        candidateLoss.task < bestLoss.task - problem.config.numericTolerance &&
+        requiredFamilies.every(name => (candidateLoss.taskByFamily[name] || 0) <=
+          (bestLoss.taskByFamily[name] || 0) + problem.config.numericTolerance)
+      );
       if (
+        pathImproves && improvesShape &&
         candidateLoss.J < bestLoss.J - problem.config.epsilon &&
         candidateLoss.task <= bestLoss.task + problem.config.numericTolerance
       ) {

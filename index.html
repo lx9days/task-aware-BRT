@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Task-aware BRT 树布局实验</title>
-    <link rel="stylesheet" href="./style.css" />
+    <link rel="stylesheet" href="./style.css?v=a2673c4d" />
   </head>
   <body>
     <header class="page-header">
@@ -12,13 +12,7 @@
       <p>同一棵树 · 不同分析任务 · 同一个 BRT 放置引擎</p>
     </header>
     <main class="demo-layout">
-      <section class="comparison" aria-label="布局对照">
-        <div class="tree-card">
-          <h2>Original BRT</h2>
-          <p>保持原始兄弟顺序，父节点位于两端子节点中点</p>
-          <svg id="original-tree" role="img" aria-label="原始 BRT 树布局"></svg>
-          <p id="original-metrics" class="metrics"></p>
-        </div>
+      <section class="comparison" aria-label="树布局">
         <div class="tree-card">
           <h2>Task-aware BRT</h2>
           <p id="aware-description">根据任务调整排序与对齐</p>
@@ -39,17 +33,35 @@
           <label for="similarity-threshold">最低结构相似度</label>
           <input id="similarity-threshold" type="number" min="0.1" max="1" step="0.05" value="0.7" />
           <p>优先共同骨架大的子树对；忽略兄弟顺序，保留额外分支。</p>
+          <label for="compare-count">比较子树数量</label>
+          <select id="compare-count">
+            <option value="2">2 棵</option>
+            <option value="3">3 棵</option>
+            <option value="4">4 棵</option>
+          </select>
           <label for="compare-a">比较子树 A</label>
           <select id="compare-a"></select>
           <label for="compare-b">比较子树 B</label>
           <select id="compare-b"></select>
-          <p>也可以在树上依次点击两个节点。</p>
+          <div id="slot-c" hidden>
+            <label for="compare-c">比较子树 C</label>
+            <select id="compare-c"></select>
+          </div>
+          <div id="slot-d" hidden>
+            <label for="compare-d">比较子树 D</label>
+            <select id="compare-d"></select>
+          </div>
+          <p id="compare-hint" role="status">依次选择两个子树根，再点击 Compare。</p>
+          <button id="run-compare" type="button" disabled>Compare</button>
         </div>
-        <div id="trace-controls" class="selection-controls" hidden>
-          <button id="clear-trace" class="secondary-button" type="button">清除所有选择</button>
-          <label for="trace-target">路径目标节点</label>
-          <select id="trace-target"></select>
-          <p>也可以直接点击树上的目标节点。</p>
+        <div id="path-controls" class="selection-controls" hidden>
+          <div id="path-rows"></div>
+          <button id="path-add" type="button">添加路径</button>
+          <button id="path-example" type="button">填入示例端点</button>
+          <button id="path-clear" type="button">清空路径</button>
+          <p id="path-hint" role="status"></p>
+          <button id="path-run" type="button" disabled>运行路径分析</button>
+          <div id="path-result" aria-live="polite"></div>
         </div>
         <section class="policy-card" aria-live="polite">
           <h3>当前策略</h3>
@@ -68,6 +80,6 @@
       </aside>
     </main>
     <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
-    <script type="module" src="./main.js"></script>
+    <script type="module" src="./main.js?v=63897f1f"></script>
   </body>
 </html>

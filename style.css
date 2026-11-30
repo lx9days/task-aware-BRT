@@ -383,6 +383,17 @@ body { font-family: system-ui, "Microsoft YaHei", sans-serif; }
 .tree-node { cursor: pointer; }
 .tree-node circle { fill: white; stroke: #333; stroke-width: 2; }
 .tree-node.selected circle { stroke: #d26935; fill: #fff1e8; stroke-width: 3; }
+/* Compare colors apply to SVG shapes only, keeping node labels legible. */
+.compare-shared { --compare-rgb: 43 128 194; }
+.compare-different { --compare-rgb: 202 66 79; }
+.tree-node.compare-shared circle, .tree-node.compare-different circle {
+  fill: rgb(var(--compare-rgb) / 23%);
+  stroke: rgb(var(--compare-rgb) / 85%);
+}
+.edge.compare-shared, .edge.compare-different {
+  stroke: rgb(var(--compare-rgb) / 68%);
+  stroke-width: 2.8;
+}
 .tree-node text { text-anchor: middle; font-size: 13px; paint-order: stroke; stroke: white; stroke-width: 4px; }
 .viewport { will-change: transform; }
 .tree-content.is-fading { transition: opacity 120ms linear; }
@@ -394,3 +405,17 @@ body { font-family: system-ui, "Microsoft YaHei", sans-serif; }
   .demo-layout { grid-template-columns: minmax(0, 1fr); }
   .controls { position: static; }
 }
+
+#path-rows fieldset { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 8px; margin: 0 0 8px; padding: 6px 8px 10px; min-width: 0; border: 1px solid var(--border); }
+#path-rows legend { font-size: 13px; font-weight: 600; padding: 0 4px; }
+#path-rows label { margin: 0; min-width: 0; }
+#path-rows select { margin-top: 4px; }
+#path-rows button { justify-self: start; }
+#path-result { font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+#path-result p { color: var(--text); margin: 6px 0; }
+#path-result summary { cursor: pointer; }
+.route-key { display: inline-block; margin-right: 9px; font-weight: 600; }
+.tree-node.route-node circle { fill: color-mix(in srgb, var(--route-ink) 22%, white); stroke: var(--route-ink); stroke-width: 3; }
+.edge.route-edge { stroke: var(--route-ink); stroke-width: 3.5; }
+.tree-node.route-junction circle { stroke: #3d2355; stroke-width: 4.6; }
+.edge.route-shared { stroke-width: 5; }

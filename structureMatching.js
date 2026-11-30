@@ -71,3 +71,5 @@ export function createStructureMatcher(index) {
   }
   return { match, detect };
 }
+
+export { assignment as maximumWeightAssignment };

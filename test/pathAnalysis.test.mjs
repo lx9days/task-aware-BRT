@@ -1,0 +1,104 @@
+import assert from "node:assert/strict";
+import { datasets } from "../layout.js";
+import { analyzePaths } from "../pathAnalysis.js";
+import { createIncrementalLayoutSession, updateIncrementalLayoutSession } from "../taskAwareLayout.js";
+
+function sessionFor(datasetId) {
+  return createIncrementalLayoutSession(datasetId, { optimizeBudgetMs: 5000 });
+}
+
+function angleBetween(u, v) {
+  return Math.atan2(Math.abs(u.x*v.y-u.y*v.x), u.x*v.x+u.y*v.y);
+}
+
+function direction(positions, a, b) {
+  return { x: positions.get(b).x - positions.get(a).x, y: positions.get(b).y - positions.get(a).y };
+}
+
+function totalTurn(positions, route) {
+  return route.slice(2).reduce((sum, id, i) => sum +
+    angleBetween(direction(positions, route[i], route[i+1]), direction(positions, route[i+1], id)), 0);
+}
+
+// Check the actual geometry, independently of the weighted optimization objective.
+function runExample(dataset, mode) {
+  const session = sessionFor(dataset);
+  const before = new Map(session.target);
+  const treeBefore = JSON.stringify(datasets[dataset].root);
+  const { task, aware } = updateIncrementalLayoutSession(session, { mode, paths: datasets[dataset].suggestedPaths });
+  assert.ok(task.valid, task.summary);
+  assert.equal(JSON.stringify(datasets[dataset].root), treeBefore);
+  assert.ok(aware.report.changedIds.length > 0);
+  for (const [id, pos] of before) {
+    assert.equal(session.target.get(id).y, pos.y);
+    if (!aware.report.region.movableNodes.has(id) || ["U","U1","U2","U3"].includes(id)) {
+      assert.deepEqual(session.target.get(id), pos, "fixed node moved: " + id);
+    }
+  }
+  return { session, before, after: session.target, analysis: task.analysis };
+}
+
+{
+  const { session, before, after, analysis } = runExample("pathTraceCase", "trace");
+  const route = ["S","L","V","A","B","C","T"];
+  assert.deepEqual(analysis.paths, [route]);
+  assert.equal(analysis.lcaId, "V");
+  assert.deepEqual(analyzePaths(session.index, [["T","S"]], "trace").paths, [[...route].reverse()]);
+  assert.ok(totalTurn(after,route) < totalTurn(before,route));
+}
+
+{
+  const { session, before, after, analysis } = runExample("pathRelationCase", "pathRelation");
+  assert.equal(analysis.lcaId, "S");
+  assert.ok(analysis.sharedSegments.some(s => s.nodes.join() === "S,J,K" && s.pathIndices.length === 3));
+  assert.ok(analysis.sharedSegments.some(s => s.nodes.join() === "K,Q" && s.pathIndices.length === 2));
+  assert.deepEqual(analysis.junctions.filter(j => j.kind === "split").map(j => j.id).sort(), ["K","Q"]);
+  assert.ok(totalTurn(after, ["S","J","K"]) < totalTurn(before, ["S","J","K"]));
+  for (const [center, a, b] of [["K","E","Q"],["Q","Y","Z"]]) {
+    const opening = pos => angleBetween(direction(pos, center, a), direction(pos, center, b));
+    assert.ok(opening(after) > opening(before), "exits did not separate at " + center);
+  }
+  const contact = analyzePaths(session.index, [["E","Q"],["KS1","KS2"]], "pathRelation");
+  assert.equal(contact.sharedSegments.length, 0);
+  assert.deepEqual(contact.nodePaths.get("K"), [0, 1]);
+  const reversed = analyzePaths(session.index, [["S","X"],["X","S"]], "pathRelation");
+  assert.equal(reversed.sharedSegments.length, 1);
+  assert.equal(reversed.junctions.length, 0);
+  const disjoint = analyzePaths(session.index, [["U","U1"],["K","Q"]], "pathRelation");
+  assert.equal(disjoint.lcaId, "R");
+  assert.equal(disjoint.sharedSegments.length, 0);
+  const invalid = [[["S","S"]], [["?","X"],["S","Z"]], [["S","X"],["S","X"]]];
+  for (const paths of invalid) {
+    const coords = new Map(session.target);
+    assert.equal(updateIncrementalLayoutSession(session,{ mode:"pathRelation",paths }).task.valid, false);
+    assert.deepEqual(session.target, coords);
+  }
+}
+
+{
+  const { session, before, after, analysis } = runExample("pathPatternCase","pathPattern");
+  assert.deepEqual(analysis.steps.map(s => s.nodes), [0,1,2,3].map(i=>["A"+i,"B"+i,"C"+i]));
+  assert.ok(analysis.sideGroups.some(g=>g.roots.join() === "AF,BF,CF"));
+  assert.ok(analysis.sideGroups.some(g=>g.roots.join() === "AH,BH,CH"));
+  assert.equal(analysis.sideEdges.get("AF"),"compare-shared");
+  assert.equal(analysis.sideNodes.get("BX"),"compare-different");
+  assert.ok(!analysis.sideEdges.has("A1"));
+  const stepError = points => analysis.steps.slice(1).reduce((sum,step) => {
+    const offsets = step.nodes.map((id, i) => points.get(id).x - points.get(analysis.paths[i][0]).x);
+    return sum + offsets.slice(1).reduce((err,x) => err + Math.abs(x-offsets[0]),0);
+  },0);
+  assert.ok(stepError(after) < stepError(before));
+  for (const peer of ["B", "C"]) {
+    for (const [side, continuation] of [["F", "1"], ["G", "2"], ["H", "2"]]) {
+      const sideOfPath = prefix => Math.sign(after.get(prefix + side).x - after.get(prefix + continuation).x);
+      assert.equal(sideOfPath(peer), sideOfPath("A"), peer + side + " sits on the wrong side of the path");
+    }
+  }
+  const unequal = analyzePaths(session.index,[["A0","A3"],["B0","B1"]],"pathPattern");
+  assert.deepEqual(unequal.steps.at(-1).nodes, ["A3",null]);
+  const reversed = analyzePaths(session.index,[["A3","A0"],["A0","A3"]],"pathPattern");
+  assert.ok(reversed.valid);
+  for (const id of reversed.sideNodes.keys()) assert.ok(!reversed.nodePaths.has(id));
+}
+
+console.log("path analysis tests passed");
