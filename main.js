@@ -1,4 +1,4 @@
-import { createPathControls, isPathMode, showPathAnalysis } from "./pathControls.js";
+import { createPathControls, isPathMode, showPathAnalysis } from "./pathControls.js?v=20d4827c";
 import { compareGroupColors } from "./comparisonDiff.js";
 import { datasets } from "./layout.js";
 import {

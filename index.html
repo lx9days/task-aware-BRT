@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Task-aware BRT 树布局实验</title>
-    <link rel="stylesheet" href="./style.css?v=a2673c4d" />
+    <link rel="stylesheet" href="./style.css?v=0ac1493d" />
   </head>
   <body>
     <header class="page-header">
@@ -55,11 +55,18 @@
           <button id="run-compare" type="button" disabled>Compare</button>
         </div>
         <div id="path-controls" class="selection-controls" hidden>
+          <div id="path-order-field">
+            <label for="path-pick-order">画布选点顺序</label>
+            <select id="path-pick-order">
+              <option value="route">按路径选（逐条选起点和终点）</option>
+              <option value="starts">先选所有起点，再选所有终点</option>
+            </select>
+          </div>
+          <p id="path-hint" role="status"></p>
           <div id="path-rows"></div>
           <button id="path-add" type="button">添加路径</button>
           <button id="path-example" type="button">填入示例端点</button>
           <button id="path-clear" type="button">清空路径</button>
-          <p id="path-hint" role="status"></p>
           <button id="path-run" type="button" disabled>运行路径分析</button>
           <div id="path-result" aria-live="polite"></div>
         </div>
@@ -80,6 +87,6 @@
       </aside>
     </main>
     <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
-    <script type="module" src="./main.js?v=63897f1f"></script>
+    <script type="module" src="./main.js?v=b37aeaea"></script>
   </body>
 </html>

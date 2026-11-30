@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { datasets } from "../layout.js";
+import { pathPickState } from "../pathControls.js";
 import { analyzePaths } from "../pathAnalysis.js";
 import { createIncrementalLayoutSession, updateIncrementalLayoutSession } from "../taskAwareLayout.js";
 
@@ -99,6 +100,44 @@ function runExample(dataset, mode) {
   const reversed = analyzePaths(session.index,[["A3","A0"],["A0","A3"]],"pathPattern");
   assert.ok(reversed.valid);
   for (const id of reversed.sideNodes.keys()) assert.ok(!reversed.nodePaths.has(id));
+}
+
+// Screen order may differ; both click orders must produce the same directed paths.
+{
+  const expected = [["A0", "A3"], ["B0", "B3"], ["C0", "C3"]];
+  for (const [order, clicks] of [
+    ["route", ["A0", "A3", "B0", "B3", "C0", "C3"]],
+    ["starts", ["A0", "B0", "C0", "A3", "B3", "C3"]]
+  ]) {
+    const paths = expected.map(() => [null, null]);
+    for (const id of clicks) {
+      const { slot, ready } = pathPickState(paths, order);
+      assert.equal(ready, false);
+      const [row, end] = slot;
+      assert.equal(paths[row][end], null);
+      paths[row][end] = id;
+    }
+    assert.deepEqual(paths, expected);
+    assert.equal(pathPickState(paths, order).ready, true);
+    assert.equal(pathPickState(paths, order).slot, null);
+  }
+
+  const partial = [["A0", null], [null, "B3"]];
+  assert.deepEqual(pathPickState(partial, "route").slot, [0, 1]);
+  assert.deepEqual(pathPickState(partial, "starts").slot, [1, 0]);
+  assert.deepEqual(pathPickState(partial, "starts", [1, 1]).slot, [1, 1]);
+  assert.deepEqual(partial, [["A0", null], [null, "B3"]]);
+
+  const shared = [["S", "X"], ["S", "Y"]];
+  assert.equal(pathPickState(shared, "starts").ready, true);
+  assert.deepEqual(pathPickState(shared, "starts", [0, 0]).slot, [0, 0]);
+  assert.equal(pathPickState([["S", "X"], ["X", "S"]], "route").ready, true);
+  for (const invalid of [[["S", "S"], [null, null]], [["S", "X"], ["S", "X"]]]) {
+    const { slot, ready, issue } = pathPickState(invalid, "starts");
+    assert.equal(ready, false);
+    assert.ok(issue);
+    assert.deepEqual(slot, invalid[0][0] === invalid[0][1] ? [0, 1] : [1, 1]);
+  }
 }
 
 console.log("path analysis tests passed");

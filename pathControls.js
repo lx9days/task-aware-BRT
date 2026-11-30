@@ -3,85 +3,150 @@ export function isPathMode(mode) {
   return mode === "trace" || mode === "pathRelation" || mode === "pathPattern";
 }
 
+// The order changes the next empty field, never the start/end pairs themselves.
+export function pathPickState(paths, order, requestedSlot = null) {
+  const seen = new Set();
+  for (const [i, [start, end]] of paths.entries()) {
+    if (start == null || end == null) continue;
+    const key = JSON.stringify([start, end]);
+    let issue = "";
+    if (start === end) issue = `路径 ${i + 1} 的起点与终点相同。`;
+    else if (seen.has(key)) issue = `路径 ${i + 1} 与前面的路径重复。`;
+    if (issue) return { slot: requestedSlot ?? [i, 1], ready: false, issue };
+    seen.add(key);
+  }
+
+  let empty = null;
+  if (order === "starts") {
+    const row = paths.findIndex(pair => pair[0] == null);
+    if (row >= 0) empty = [row, 0];
+  }
+  if (!empty) {
+    const row = paths.findIndex(pair => pair.includes(null));
+    if (row >= 0) empty = [row, paths[row].indexOf(null)];
+  }
+  return { slot: requestedSlot ?? empty, ready: empty == null, issue: "" };
+}
+
 export function createPathControls({ fillChoices, onEdit, onRun }) {
   const el = name => document.getElementById("path-" + name);
+  const order = el("pick-order");
+  const names = ["起点", "终点"];
   let mode, nodes, examples;
   let paths = [];
+  let requestedSlot = null;
+  let submitted = false;
+
+  function selection() {
+    return pathPickState(paths, mode === "trace" ? "route" : order.value, requestedSlot);
+  }
 
   function refresh() {
-    const unique = new Set();
-    let issue = "";
-    for (const [a, b] of paths) {
-      if (!a || !b) { issue = "请选择每条路径的起点和终点。"; break; }
-      if (a === b) { issue = "一条路径的起点和终点应不同。"; break; }
-      const key = JSON.stringify([a, b]);
-      if (unique.has(key)) { issue = "这条路径已经按相同方向选过。"; break; }
-      unique.add(key);
+    const { slot, ready, issue } = selection();
+    for (const button of el("rows").querySelectorAll("button[data-path-index]")) {
+      const i = Number(button.dataset.pathIndex);
+      const j = Number(button.dataset.endpointIndex);
+      button.setAttribute("aria-pressed", String(slot?.[0] === i && slot[1] === j));
+      document.getElementById(`path-endpoint-${i}-${j}`).value = paths[i][j] ?? "";
     }
-    el("hint").textContent = issue || "端点已选好，点击「运行路径分析」。";
-    el("run").disabled = Boolean(issue);
+    let hint = submitted ? "点击树节点开始下一组，或点「从图中选」修改已有端点。"
+      : "端点已选好，可运行路径分析，或点「从图中选」修改。";
+    if (slot) hint = `请在树上点选路径 ${slot[0] + 1} 的${names[slot[1]]}。`;
+    el("hint").textContent = issue + hint;
+    el("run").disabled = !ready;
   }
+
   function edit() {
+    requestedSlot = null;
+    submitted = false;
     el("result").replaceChildren();
     refresh();
     onEdit();
   }
+
   function renderRows() {
     el("rows").replaceChildren(...paths.map((pair, i) => {
       const row = document.createElement("fieldset");
       const legend = document.createElement("legend");
-      legend.textContent = "路径 " + (i + 1);
+      const pathLabel = "路径 " + (i + 1);
+      legend.textContent = pathLabel;
       row.append(legend);
-      for (const [j, name] of ["起点", "终点"].entries()) {
-        const label = document.createElement("label");
-        label.textContent = name;
-        const select = document.createElement("select");
-        select.setAttribute("aria-label", legend.textContent + name);
-        fillChoices(select, nodes, pair[j]);
-        select.addEventListener("change", () => { pair[j] = select.value || null; edit(); });
-        label.append(select);
-        row.append(label);
-      }
       if (paths.length > 2) {
         const remove = document.createElement("button");
         remove.type = "button";
         remove.textContent = "移除";
-        remove.setAttribute("aria-label", "移除" + legend.textContent);
+        remove.setAttribute("aria-label", "移除" + pathLabel);
         remove.addEventListener("click", () => { paths.splice(i, 1); renderRows(); edit(); });
-        row.append(remove);
+        legend.append(remove);
+      }
+      for (const [j, name] of names.entries()) {
+        const field = document.createElement("div");
+        field.className = "path-endpoint";
+        const label = document.createElement("label");
+        const select = document.createElement("select");
+        select.id = `path-endpoint-${i}-${j}`;
+        label.htmlFor = select.id;
+        label.textContent = name;
+        select.setAttribute("aria-label", pathLabel + name);
+        fillChoices(select, nodes, pair[j]);
+        select.addEventListener("change", () => { pair[j] = select.value || null; edit(); });
+
+        const pick = document.createElement("button");
+        pick.type = "button";
+        pick.textContent = "从图中选";
+        pick.setAttribute("aria-label", "在树上选择" + pathLabel + "的" + name);
+        pick.dataset.pathIndex = i;
+        pick.dataset.endpointIndex = j;
+        pick.addEventListener("click", () => { requestedSlot = [i, j]; refresh(); });
+        field.append(label, pick, select);
+        row.append(field);
       }
       return row;
     }));
-    refresh();
   }
+
   function blank() {
     paths = Array.from({ length: mode === "trace" ? 1 : 2 }, () => [null, null]);
   }
+  order.addEventListener("change", () => { requestedSlot = null; refresh(); });
   el("add").addEventListener("click", () => { paths.push([null, null]); renderRows(); edit(); });
   el("clear").addEventListener("click", () => { blank(); renderRows(); edit(); });
   el("example").addEventListener("click", () => {
     paths = (mode === "trace" ? examples.slice(0, 1) : examples).map(pair => [...pair]);
     renderRows(); edit();
   });
-  el("run").addEventListener("click", () => onRun(paths.map(pair => [...pair])));
+  el("run").addEventListener("click", () => {
+    if (!selection().ready) return;
+    onRun(paths.map(pair => [...pair]));
+    requestedSlot = null;
+    submitted = true;
+    refresh();
+  });
+
   return {
     reset(nextMode, choices, suggestedPaths) {
       mode = nextMode;
       nodes = choices;
       examples = suggestedPaths || [];
+      requestedSlot = null;
+      submitted = false;
       blank();
       el("result").replaceChildren();
+      el("order-field").hidden = mode === "trace";
       el("add").hidden = mode === "trace";
       el("example").hidden = examples.length < paths.length;
       renderRows();
+      refresh();
     },
     pick(id) {
-      if (paths.every(pair => pair.every(Boolean))) {
-        paths = paths.map(() => [null, null]);
+      let { slot } = selection();
+      if (!slot) {
+        if (!submitted) return;
+        for (const pair of paths) pair.fill(null);
+        slot = [0, 0];
       }
-      const pair = paths.find(pair => pair.includes(null));
-      pair[pair.indexOf(null)] = id;
-      renderRows(); edit();
+      paths[slot[0]][slot[1]] = id;
+      edit();
     },
     selected() { return paths.flat().filter(Boolean); }
   };
