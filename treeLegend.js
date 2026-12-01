@@ -39,10 +39,6 @@ export function renderTreeLegend(mode, highlight, hasSelection) {
   add("未高亮");
   if (!highlight) {
     if (hasSelection && draftLabels[mode]) add(draftLabels[mode], "selected", null);
-  } else if (mode === "pathPattern") {
-    for (const { label, className, roots } of highlight.sidePatterns) {
-      add(label + " · " + roots.length + " 处", className, className);
-    }
   } else {
     const nodes = classTokens(highlight.nodeClasses);
     const edges = classTokens(highlight.edgeClasses);
@@ -63,16 +59,24 @@ export function renderTreeLegend(mode, highlight, hasSelection) {
       mark("pattern-typical", "同组典型分支");
       mark("pattern-outlier", "异常分支及接入边", "pattern-outlier pattern-root");
     } else {
+      if (mode === "pathPattern") mark("selected", draftLabels[mode], "selected", null);
       const routes = [...new Set([...nodes, ...edges])]
         .filter(key => /^route-\d+$/.test(key))
         .map(key => Number(key.slice(6))).sort((a, b) => a - b);
       for (const i of routes) {
         const key = "route-" + i;
-        mark(key, "路径 " + (i + 1), "route-node " + key, "route-edge " + key);
+        const pair = highlight.routeEndpoints?.[i];
+        const label = "路径 " + (i + 1) + (pair ? " · " + pair.join(" → ") : "");
+        mark(key, label, "route-node " + key, "route-edge " + key);
       }
       const shared = edges.has("route-shared") ? "多条路径共享的节点和边" : "多条路径共享的节点";
       mark("route-shared", shared, "route-node route-shared", "route-edge route-shared");
       if (nodes.has("route-junction")) add("分歧、汇合或交汇点", "route-node route-shared route-junction", null);
+      if (mode === "pathPattern") {
+        for (const { label, className, roots } of highlight.sidePatterns) {
+          add(label + " · " + roots.length + " 处", null, className);
+        }
+      }
     }
   }
   list.replaceChildren(items);

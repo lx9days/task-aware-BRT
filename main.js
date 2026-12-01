@@ -1,6 +1,6 @@
-import { renderTreeLegend } from "./treeLegend.js?v=f8c9fe0d";
+import { renderTreeLegend } from "./treeLegend.js?v=44ae00e4";
 import { createPatternControls, isPatternMode } from "./patternControls.js";
-import { createPathControls, isPathMode, showPathAnalysis } from "./pathControls.js?v=30a7539a";
+import { createPathControls, isPathMode, previewPathPattern, showPathAnalysis } from "./pathControls.js?v=c1c1b052";
 import { compareGroupColors } from "./comparisonDiff.js";
 import { datasets } from "./layout.js";
 import {
@@ -8,7 +8,7 @@ import {
   listNodes,
   taskModes,
   updateIncrementalLayoutSession
-} from "./taskAwareLayout.js?v=3105883f";
+} from "./taskAwareLayout.js?v=cf861e45";
 
 const d3 = window.d3;
 const elements = Object.fromEntries([
@@ -33,8 +33,8 @@ let latestAware = updateIncrementalLayoutSession(session, { mode: "overview" });
 
 const pathControls = createPathControls({
   fillChoices: choices,
-  onEdit() {
-    pathHighlight = null;
+  onEdit(pairs) {
+    pathHighlight = state.mode === "pathPattern" ? previewPathPattern(session.index, pairs) : null;
     elements["selection-note"].textContent = "路径端点已更新，等待运行。";
     updateLegend();
     redrawCanvas();
@@ -279,6 +279,7 @@ function updateLegend() {
 function updateControls() {
   updateLegend();
   const { mode, compareRoots } = state;
+  elements["aware-tree"].parentElement.dataset.task = mode;
   const count = compareRoots.length;
   const selected = compareRoots.filter(Boolean);
   elements["compare-controls"].hidden = mode !== "compare";

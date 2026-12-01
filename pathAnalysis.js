@@ -29,17 +29,43 @@ function edgeChild(index, a, b) {
   return index.parent.get(a) === b ? a : b;
 }
 
-function relations(index, paths) {
-  const nodePaths = new Map(), edgePaths = new Map(), visits = new Map();
+function resolvePair(index, pair, seen) {
+  if (!Array.isArray(pair) || pair.length !== 2 || !index.nodeMap.has(pair[0]) || !index.nodeMap.has(pair[1])) {
+    return { message: "请为每条路径选择有效的起点和终点。" };
+  }
+  if (pair[0] === pair[1]) return { message: "路径的起点与终点应不同。" };
+  const key = JSON.stringify(pair);
+  if (seen.has(key)) return { message: "各条路径的起终点不能完全重复。" };
+  seen.add(key);
+  return connect(index, ...pair);
+}
+
+function collectMembership(index, paths) {
+  const nodePaths = new Map(), edgePaths = new Map();
   paths.forEach((path, route) => {
     path.forEach((id, i) => {
       record(nodePaths, id, route);
+      if (i > 0) record(edgePaths, edgeChild(index, path[i - 1], id), route);
+    });
+  });
+  return { nodePaths, edgePaths };
+}
+
+export function pathRouteMembership(index, endpointPairs) {
+  // Keep an empty row for each unfinished route so the remaining colors retain their row numbers.
+  const seen = new Set();
+  const paths = Array.isArray(endpointPairs) ? endpointPairs.map(pair => resolvePair(index, pair, seen).nodes ?? []) : [];
+  return collectMembership(index, paths);
+}
+
+function relations(index, paths) {
+  const { nodePaths, edgePaths } = collectMembership(index, paths);
+  const visits = new Map();
+  paths.forEach(path => {
+    path.forEach((id, i) => {
       if (!visits.has(id)) visits.set(id, { incoming: new Set(), outgoing: new Set(), starts: new Set(), ends: new Set() });
       const visit = visits.get(id);
-      if (i > 0) {
-        visit.incoming.add(path[i - 1]);
-        record(edgePaths, edgeChild(index, path[i - 1], id), route);
-      }
+      if (i > 0) visit.incoming.add(path[i - 1]);
       if (i + 1 < path.length) visit.outgoing.add(path[i + 1]);
       if (i === 0) visit.starts.add(path[i + 1]);
       if (i === path.length - 1) visit.ends.add(path[i - 1]);
@@ -116,7 +142,7 @@ function sidePatternLabel({ shape, size, leaves, height }) {
 
 function classifySideBranches(index, roots) {
   const { stats } = getShapeCatalog(index);
-  const byShape = new Map(), sideNodes = new Map(), sideEdges = new Map();
+  const byShape = new Map(), sideEdges = new Map();
   for (const root of roots) {
     const info = stats.get(root);
     if (!byShape.has(info.shape)) {
@@ -129,13 +155,10 @@ function classifySideBranches(index, roots) {
     }
     const pattern = byShape.get(info.shape);
     pattern.roots.push(root);
-    for (const id of index.subtreeNodes.get(root)) {
-      sideNodes.set(id, pattern.className);
-      // Incoming edges are indexed by child, including the edge from the route to this root.
-      sideEdges.set(id, pattern.className);
-    }
+    // Edges are indexed by child. Only the edge leaving the route carries the pattern color.
+    sideEdges.set(root, pattern.className);
   }
-  return { sidePatterns: [...byShape.values()].sort((a, b) => a.shape - b.shape), sideNodes, sideEdges };
+  return { sidePatterns: [...byShape.values()].sort((a, b) => a.shape - b.shape), sideEdges };
 }
 
 function branchPattern(index, paths, pathNodes) {
@@ -180,14 +203,8 @@ export function analyzePaths(index, endpointPairs, mode) {
   }
   const seen = new Set(), paths = [], pathLcas = [];
   for (const pair of endpointPairs) {
-    if (!Array.isArray(pair) || pair.length !== 2 || !pair.every(id => index.nodeMap.has(id))) {
-      return { valid: false, message: "请为每条路径选择有效的起点和终点。" };
-    }
-    if (pair[0] === pair[1]) return { valid: false, message: "路径的起点与终点应不同。" };
-    const key = JSON.stringify(pair);
-    if (seen.has(key)) return { valid: false, message: "各条路径的起终点不能完全重复。" };
-    seen.add(key);
-    const part = connect(index, ...pair);
+    const part = resolvePair(index, pair, seen);
+    if (part.message) return { valid: false, message: part.message };
     paths.push(part.nodes);
     pathLcas.push(part.ancestor);
   }
@@ -195,6 +212,6 @@ export function analyzePaths(index, endpointPairs, mode) {
   const relationship = relations(index, paths);
   const sides = mode === "pathPattern"
     ? branchPattern(index, paths, relationship.nodePaths.keys())
-    : { steps: [], sideGroups: [], sidePatterns: [], sideNodes: new Map(), sideEdges: new Map() };
+    : { steps: [], sideGroups: [], sidePatterns: [], sideEdges: new Map() };
   return { valid: true, paths, pathLcas, lcaId, ...relationship, ...sides };
 }

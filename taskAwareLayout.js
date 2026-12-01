@@ -1,6 +1,6 @@
 import { buildLayout, datasets } from "./layout.js";
 import { analyzePatternSearch, analyzePatternOutliers, discoverPatternExamples, validatePatternSearchOptions } from "./patternAnalysis.js?v=f38333b6";
-import { analyzePaths } from "./pathAnalysis.js?v=246c10c9";
+import { analyzePaths } from "./pathAnalysis.js?v=684012ce";
 import { prepareLayoutGroups } from "./comparisonDiff.js";
 import { createStructureMatcher } from "./structureMatching.js";
 

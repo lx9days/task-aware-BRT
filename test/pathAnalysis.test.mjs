@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { datasets } from "../layout.js";
 import { pathPickState } from "../pathControls.js";
-import { analyzePaths } from "../pathAnalysis.js";
+import { analyzePaths, pathRouteMembership } from "../pathAnalysis.js";
 import { createIncrementalLayoutSession, updateIncrementalLayoutSession } from "../taskAwareLayout.js";
 
 function sessionFor(datasetId) {
@@ -93,16 +93,11 @@ function runExample(dataset, mode) {
     assert.ok(pattern?.label, "missing legend entry for " + roots[0]);
     assert.deepEqual([...pattern.roots].sort(), [...roots].sort());
     for (const root of roots) {
-      for (const id of session.index.subtreeNodes.get(root)) {
-        assert.equal(analysis.sideNodes.get(id), pattern.className, "wrong node color at " + id);
-        assert.equal(analysis.sideEdges.get(id), pattern.className, "wrong incoming edge color at " + id);
-      }
+      assert.equal(analysis.sideEdges.get(root), pattern.className, "wrong attachment color at " + root);
     }
   }
-  for (const id of [...analysis.nodePaths.keys(), "R", "V", "U", "U1", "U2", "U3"]) {
-    assert.ok(!analysis.sideNodes.has(id));
-    assert.ok(!analysis.sideEdges.has(id));
-  }
+  // The edges are keyed by their child: no route, inner branch, or unrelated edge gets a pattern.
+  assert.deepEqual(new Set(analysis.sideEdges.keys()), new Set(expectedRoots.flat()));
   const stepError = points => analysis.steps.slice(1).reduce((sum,step) => {
     const offsets = step.nodes.map((id, i) => points.get(id).x - points.get(analysis.paths[i][0]).x);
     return sum + offsets.slice(1).reduce((err,x) => err + Math.abs(x-offsets[0]),0);
@@ -120,12 +115,11 @@ function runExample(dataset, mode) {
   assert.ok(reversed.valid);
   const roots = reversed.sidePatterns.flatMap(pattern => pattern.roots);
   assert.deepEqual(roots.sort(), ["AF", "AG", "AH", "AK"]);
-  for (const id of reversed.sideNodes.keys()) assert.ok(!reversed.nodePaths.has(id));
+  assert.deepEqual(new Set(reversed.sideEdges.keys()), new Set(roots));
 
   const bare = analyzePaths(session.index, [["AF", "AF1"], ["AF", "AF2"]], "pathPattern");
   assert.ok(bare.valid);
   assert.deepEqual(bare.sidePatterns, []);
-  assert.equal(bare.sideNodes.size, 0);
   assert.equal(bare.sideEdges.size, 0);
 }
 
@@ -135,9 +129,41 @@ function runExample(dataset, mode) {
   // yet their internal edges differ. All four are side branches of these paths.
   const index = sessionFor("comparisonCases").index;
   const analysis = analyzePaths(index, [["comparison-root", "G1"], ["comparison-root", "G5"]], "pathPattern");
-  for (const id of ["A1", "B1", "A5", "B5"]) assert.ok(analysis.sideNodes.has(id));
-  assert.equal(analysis.sideNodes.get("A1"), analysis.sideNodes.get("B1"));
-  assert.notEqual(analysis.sideNodes.get("A5"), analysis.sideNodes.get("B5"));
+  for (const id of ["A1", "B1", "A5", "B5"]) assert.ok(analysis.sideEdges.has(id));
+  assert.equal(analysis.sideEdges.get("A1"), analysis.sideEdges.get("B1"));
+  assert.notEqual(analysis.sideEdges.get("A5"), analysis.sideEdges.get("B5"));
+}
+
+// Preview completed rows with their original route indices, even when selected out of order.
+{
+  const { index } = sessionFor("pathRelationCase");
+  const draft = [[null, "Y"], ["S", "X"]];
+  const second = pathRouteMembership(index, draft);
+  assert.deepEqual(second.nodePaths, new Map(["S", "J", "K", "E", "X"].map(id => [id, [1]])));
+  assert.deepEqual(second.edgePaths, new Map(["J", "K", "E", "X"].map(id => [id, [1]])));
+
+  draft[0] = ["S", "Y"];
+  const both = pathRouteMembership(index, draft);
+  const submitted = analyzePaths(index, draft, "pathPattern");
+  assert.deepEqual(both.nodePaths, submitted.nodePaths);
+  assert.deepEqual(both.edgePaths, submitted.edgePaths);
+  assert.deepEqual(both.edgePaths.get("K"), [0, 1]);
+  assert.deepEqual(both.edgePaths.get("Q"), [0]);
+  assert.deepEqual(both.edgePaths.get("E"), [1]);
+
+  const skipped = [[null, null], ["S", "?"], ["K", "K"]];
+  const empty = pathRouteMembership(index, skipped);
+  assert.equal(empty.nodePaths.size, 0);
+  assert.equal(empty.edgePaths.size, 0);
+  const reverse = pathRouteMembership(index, [["S", "X"], ...skipped, ["S", "X"], ["X", "S"]]);
+  for (const ids of [...reverse.nodePaths.values(), ...reverse.edgePaths.values()]) {
+    assert.deepEqual(ids, [0, 5]);
+  }
+  assert.deepEqual(new Set(reverse.edgePaths.keys()), new Set(second.edgePaths.keys()));
+
+  const contact = pathRouteMembership(index, [["E", "Q"], ["KS1", "KS2"]]);
+  assert.deepEqual(contact.nodePaths.get("K"), [0, 1]);
+  assert.ok([...contact.edgePaths.values()].every(ids => ids.length === 1));
 }
 
 // Screen order may differ; both click orders must produce the same directed paths.

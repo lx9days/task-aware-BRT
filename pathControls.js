@@ -1,3 +1,5 @@
+import { pathRouteMembership } from "./pathAnalysis.js?v=684012ce";
+
 // Path selection is a draft until the user explicitly runs the task.
 export function isPathMode(mode) {
   return mode === "trace" || mode === "pathRelation" || mode === "pathPattern";
@@ -61,7 +63,7 @@ export function createPathControls({ fillChoices, onEdit, onRun }) {
     submitted = false;
     el("result").replaceChildren();
     refresh();
-    onEdit();
+    onEdit(paths);
   }
 
   function renderRows() {
@@ -157,7 +159,14 @@ function routeInk(i) {
   return ["#b15a25", "#167b80", "#5268b5", "#a14078"][i] || `hsl(${(i * 137.5) % 360} 54% 38%)`;
 }
 
-function setPathPalette(rules) {
+function setPathPalette(pathCount, sidePatterns) {
+  const rules = Array.from({ length: pathCount }, (_, i) => `.route-${i} { --route-ink: ${routeInk(i)}; }`);
+  rules.push(`.route-shared { --route-ink: ${sharedInk}; }`);
+  const colors = ["#3576a4", "#198579", "#ab692a", "#845d9e", "#747e34", "#ae5785"];
+  for (const { shape } of sidePatterns) {
+    const ink = colors[shape] ?? `hsl(${(shape * 137.508) % 360} 52% 38%)`;
+    rules.push(`.side-pattern.shape-${shape} { --side-ink: ${ink}; }`);
+  }
   let palette = document.getElementById("route-palette");
   if (!palette) {
     palette = document.createElement("style");
@@ -167,15 +176,34 @@ function setPathPalette(rules) {
   palette.textContent = rules.join("\n");
 }
 
+function highlightPaths({ nodePaths, edgePaths, sidePatterns = [], sideEdges }, pathCount, junctions = new Set()) {
+  const nodeClasses = new Map(), edgeClasses = new Map(sideEdges);
+  const routeClass = indices => indices.length > 1 ? "route-shared" : "route-" + indices[0];
+  for (const [id, indices] of nodePaths) {
+    nodeClasses.set(id, "route-node " + routeClass(indices) + (junctions.has(id) ? " route-junction" : ""));
+  }
+  for (const [child, indices] of edgePaths) edgeClasses.set(child, "route-edge " + routeClass(indices));
+  setPathPalette(pathCount, sidePatterns);
+  return { nodeClasses, edgeClasses, sidePatterns };
+}
+
+export function previewPathPattern(index, pairs) {
+  const highlight = highlightPaths(pathRouteMembership(index, pairs), pairs.length);
+  for (const [start, end] of pairs) {
+    if (start && end && start !== end) continue;
+    const id = start || end;
+    if (id != null) {
+      const route = highlight.nodeClasses.get(id);
+      highlight.nodeClasses.set(id, route ? route + " selected" : "selected");
+    }
+  }
+  return { ...highlight, routeEndpoints: pairs };
+}
+
 function showSidePatterns(analysis, result, line) {
-  const { sidePatterns, sideNodes, sideEdges } = analysis;
-  const colors = ["#3576a4", "#198579", "#ab692a", "#845d9e", "#747e34", "#ae5785"];
-  setPathPalette(sidePatterns.map(({ shape }) => {
-    const ink = colors[shape] ?? `hsl(${(shape * 137.508) % 360} 52% 38%)`;
-    return `.side-pattern.shape-${shape} { --side-ink: ${ink}; }`;
-  }));
+  const { sidePatterns, sideEdges } = analysis;
   line(sidePatterns.length
-    ? "父子连接相同的侧枝用同色，兄弟节点的排列顺序不影响分类。"
+    ? "沿实线追踪所选路径。每条彩色虚线从路径连到侧枝根，同色表示侧枝的拓扑相同。"
     : "所选路径沿途没有侧枝。");
   const details = document.createElement("details");
   const summary = document.createElement("summary");
@@ -185,13 +213,12 @@ function showSidePatterns(analysis, result, line) {
   for (const step of analysis.steps) {
     const entries = step.nodes.map((id, i) => {
       if (id == null) return "—";
-      const branches = step.branches[i].map(root => root + "（" + labels.get(sideNodes.get(root)) + "）");
+      const branches = step.branches[i].map(root => root + "（" + labels.get(sideEdges.get(root)) + "）");
       return id + "〔" + (branches.join("、") || "无侧枝") + "〕";
     });
     line("第 " + step.index + " 步　" + entries.join(" / "), details);
   }
   result.append(details);
-  return { nodeClasses: sideNodes, edgeClasses: sideEdges, sidePatterns };
 }
 
 export function showPathAnalysis(analysis, mode, before, after) {
@@ -202,29 +229,22 @@ export function showPathAnalysis(analysis, mode, before, after) {
     p.textContent = message;
     parent.append(p);
   }
-  const { paths, edgePaths, nodePaths, junctions } = analysis;
+  const { paths, nodePaths, junctions } = analysis;
   for (const [i, path] of paths.entries()) {
     const p = document.createElement("p");
     const key = document.createElement("span");
     key.className = "route-key";
-    if (mode !== "pathPattern") key.style.color = routeInk(i);
+    key.style.color = routeInk(i);
     key.textContent = "路径 " + (i + 1);
     p.append(key, document.createTextNode(path.join(" → ")));
     result.append(p);
   }
-  if (mode === "pathPattern") return showSidePatterns(analysis, result, line);
-
-  const jointIds = new Set(junctions.map(j => j.id));
-  const nodeClasses = new Map();
-  const edgeClasses = new Map();
-  function routeClass(indices) { return indices.length > 1 ? "route-shared" : "route-" + indices[0]; }
-  for (const [id, indices] of nodePaths) {
-    nodeClasses.set(id, "route-node " + routeClass(indices) + (mode === "pathRelation" && jointIds.has(id) ? " route-junction" : ""));
+  const jointIds = new Set(mode === "pathRelation" ? junctions.map(j => j.id) : []);
+  const highlight = highlightPaths(analysis, paths.length, jointIds);
+  if (mode === "pathPattern") {
+    showSidePatterns(analysis, result, line);
+    highlight.routeEndpoints = paths.map(path => [path[0], path.at(-1)]);
   }
-  for (const [child, indices] of edgePaths) edgeClasses.set(child, "route-edge " + routeClass(indices));
-  const rules = paths.map((_, i) => `.route-${i} { --route-ink: ${routeInk(i)}; }`);
-  rules.push(`.route-shared { --route-ink: ${sharedInk}; }`);
-  setPathPalette(rules);
   if (mode === "trace" && paths[0].length > 2) {
     // Physical turning angle, in traversal order, including any upward legs.
     function meanTurn(points) {
@@ -254,5 +274,5 @@ export function showPathAnalysis(analysis, mode, before, after) {
     }
     line("紫色表示多条路径经过的节点或边，深色外圈标记分歧与交汇。");
   }
-  return { nodeClasses, edgeClasses };
+  return highlight;
 }
