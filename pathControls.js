@@ -157,6 +157,43 @@ function routeInk(i) {
   return ["#b15a25", "#167b80", "#5268b5", "#a14078"][i] || `hsl(${(i * 137.5) % 360} 54% 38%)`;
 }
 
+function setPathPalette(rules) {
+  let palette = document.getElementById("route-palette");
+  if (!palette) {
+    palette = document.createElement("style");
+    palette.id = "route-palette";
+    document.head.append(palette);
+  }
+  palette.textContent = rules.join("\n");
+}
+
+function showSidePatterns(analysis, result, line) {
+  const { sidePatterns, sideNodes, sideEdges } = analysis;
+  const colors = ["#3576a4", "#198579", "#ab692a", "#845d9e", "#747e34", "#ae5785"];
+  setPathPalette(sidePatterns.map(({ shape }) => {
+    const ink = colors[shape] ?? `hsl(${(shape * 137.508) % 360} 52% 38%)`;
+    return `.side-pattern.shape-${shape} { --side-ink: ${ink}; }`;
+  }));
+  line(sidePatterns.length
+    ? "父子连接相同的侧枝用同色，兄弟节点的排列顺序不影响分类。"
+    : "所选路径沿途没有侧枝。");
+  const details = document.createElement("details");
+  const summary = document.createElement("summary");
+  summary.textContent = "查看每一步的侧枝";
+  details.append(summary);
+  const labels = new Map(sidePatterns.map(pattern => [pattern.className, pattern.label]));
+  for (const step of analysis.steps) {
+    const entries = step.nodes.map((id, i) => {
+      if (id == null) return "—";
+      const branches = step.branches[i].map(root => root + "（" + labels.get(sideNodes.get(root)) + "）");
+      return id + "〔" + (branches.join("、") || "无侧枝") + "〕";
+    });
+    line("第 " + step.index + " 步　" + entries.join(" / "), details);
+  }
+  result.append(details);
+  return { nodeClasses: sideNodes, edgeClasses: sideEdges, sidePatterns };
+}
+
 export function showPathAnalysis(analysis, mode, before, after) {
   const result = document.getElementById("path-result");
   result.replaceChildren();
@@ -165,28 +202,29 @@ export function showPathAnalysis(analysis, mode, before, after) {
     p.textContent = message;
     parent.append(p);
   }
-  const { paths, edgePaths, nodePaths, junctions, sideNodes, sideEdges } = analysis;
+  const { paths, edgePaths, nodePaths, junctions } = analysis;
+  for (const [i, path] of paths.entries()) {
+    const p = document.createElement("p");
+    const key = document.createElement("span");
+    key.className = "route-key";
+    if (mode !== "pathPattern") key.style.color = routeInk(i);
+    key.textContent = "路径 " + (i + 1);
+    p.append(key, document.createTextNode(path.join(" → ")));
+    result.append(p);
+  }
+  if (mode === "pathPattern") return showSidePatterns(analysis, result, line);
+
   const jointIds = new Set(junctions.map(j => j.id));
-  const nodeClasses = new Map(sideNodes);
-  const edgeClasses = new Map(sideEdges);
+  const nodeClasses = new Map();
+  const edgeClasses = new Map();
   function routeClass(indices) { return indices.length > 1 ? "route-shared" : "route-" + indices[0]; }
   for (const [id, indices] of nodePaths) {
     nodeClasses.set(id, "route-node " + routeClass(indices) + (mode === "pathRelation" && jointIds.has(id) ? " route-junction" : ""));
   }
   for (const [child, indices] of edgePaths) edgeClasses.set(child, "route-edge " + routeClass(indices));
-  let palette = document.getElementById("route-palette");
-  if (!palette) { palette = document.createElement("style"); palette.id = "route-palette"; document.head.append(palette); }
-  palette.textContent = paths.map((_, i) => `.route-${i} { --route-ink: ${routeInk(i)}; }`).join("\n") +
-    `\n.route-shared { --route-ink: ${sharedInk}; }`;
-  for (const [i, path] of paths.entries()) {
-    const p = document.createElement("p");
-    const key = document.createElement("span");
-    key.className = "route-key";
-    key.style.color = routeInk(i);
-    key.textContent = "路径 " + (i + 1);
-    p.append(key, document.createTextNode(path.join(" → ")));
-    result.append(p);
-  }
+  const rules = paths.map((_, i) => `.route-${i} { --route-ink: ${routeInk(i)}; }`);
+  rules.push(`.route-shared { --route-ink: ${sharedInk}; }`);
+  setPathPalette(rules);
   if (mode === "trace" && paths[0].length > 2) {
     // Physical turning angle, in traversal order, including any upward legs.
     function meanTurn(points) {
@@ -215,18 +253,6 @@ export function showPathAnalysis(analysis, mode, before, after) {
       line(junctions.map(j => (names[j.kind] || "交汇") + "点 " + j.id).join("，"));
     }
     line("紫色表示多条路径经过的节点或边，深色外圈标记分歧与交汇。");
-  }
-  if (mode === "pathPattern") {
-    line("从各自起点按步数对照。蓝色侧枝为共同部分，红色为差异部分。");
-    const details = document.createElement("details");
-    const summary = document.createElement("summary");
-    summary.textContent = "查看逐步对应与侧枝";
-    details.append(summary);
-    for (const step of analysis.steps) {
-      const entries = step.nodes.map((id,i) => id == null ? "—" : id + "〔" + (step.branches[i].join("、") || "无侧枝") + "〕");
-      line("第 " + step.index + " 步　" + entries.join(" / "), details);
-    }
-    result.append(details);
   }
   return { nodeClasses, edgeClasses };
 }

@@ -81,9 +81,28 @@ function runExample(dataset, mode) {
   assert.deepEqual(analysis.steps.map(s => s.nodes), [0,1,2,3].map(i=>["A"+i,"B"+i,"C"+i]));
   assert.ok(analysis.sideGroups.some(g=>g.roots.join() === "AF,BF,CF"));
   assert.ok(analysis.sideGroups.some(g=>g.roots.join() === "AH,BH,CH"));
-  assert.equal(analysis.sideEdges.get("AF"),"compare-shared");
-  assert.equal(analysis.sideNodes.get("BX"),"compare-different");
-  assert.ok(!analysis.sideEdges.has("A1"));
+  const expectedRoots = [
+    ["AF", "BF", "CF", "AG", "BG", "CG", "AK", "CK"],
+    ["AH", "BH", "CH", "BK"],
+    ["BX"]
+  ];
+  assert.equal(analysis.sidePatterns.length, expectedRoots.length);
+  assert.equal(new Set(analysis.sidePatterns.map(pattern => pattern.className)).size, expectedRoots.length);
+  for (const roots of expectedRoots) {
+    const pattern = analysis.sidePatterns.find(pattern => pattern.roots.includes(roots[0]));
+    assert.ok(pattern?.label, "missing legend entry for " + roots[0]);
+    assert.deepEqual([...pattern.roots].sort(), [...roots].sort());
+    for (const root of roots) {
+      for (const id of session.index.subtreeNodes.get(root)) {
+        assert.equal(analysis.sideNodes.get(id), pattern.className, "wrong node color at " + id);
+        assert.equal(analysis.sideEdges.get(id), pattern.className, "wrong incoming edge color at " + id);
+      }
+    }
+  }
+  for (const id of [...analysis.nodePaths.keys(), "R", "V", "U", "U1", "U2", "U3"]) {
+    assert.ok(!analysis.sideNodes.has(id));
+    assert.ok(!analysis.sideEdges.has(id));
+  }
   const stepError = points => analysis.steps.slice(1).reduce((sum,step) => {
     const offsets = step.nodes.map((id, i) => points.get(id).x - points.get(analysis.paths[i][0]).x);
     return sum + offsets.slice(1).reduce((err,x) => err + Math.abs(x-offsets[0]),0);
@@ -99,7 +118,26 @@ function runExample(dataset, mode) {
   assert.deepEqual(unequal.steps.at(-1).nodes, ["A3",null]);
   const reversed = analyzePaths(session.index,[["A3","A0"],["A0","A3"]],"pathPattern");
   assert.ok(reversed.valid);
+  const roots = reversed.sidePatterns.flatMap(pattern => pattern.roots);
+  assert.deepEqual(roots.sort(), ["AF", "AG", "AH", "AK"]);
   for (const id of reversed.sideNodes.keys()) assert.ok(!reversed.nodePaths.has(id));
+
+  const bare = analyzePaths(session.index, [["AF", "AF1"], ["AF", "AF2"]], "pathPattern");
+  assert.ok(bare.valid);
+  assert.deepEqual(bare.sidePatterns, []);
+  assert.equal(bare.sideNodes.size, 0);
+  assert.equal(bare.sideEdges.size, 0);
+}
+
+{
+  // Both G1 branches are whole isomorphic subtrees with shuffled siblings.
+  // The two G5 branches have equal per-level counts, heights and leaf counts,
+  // yet their internal edges differ. All four are side branches of these paths.
+  const index = sessionFor("comparisonCases").index;
+  const analysis = analyzePaths(index, [["comparison-root", "G1"], ["comparison-root", "G5"]], "pathPattern");
+  for (const id of ["A1", "B1", "A5", "B5"]) assert.ok(analysis.sideNodes.has(id));
+  assert.equal(analysis.sideNodes.get("A1"), analysis.sideNodes.get("B1"));
+  assert.notEqual(analysis.sideNodes.get("A5"), analysis.sideNodes.get("B5"));
 }
 
 // Screen order may differ; both click orders must produce the same directed paths.

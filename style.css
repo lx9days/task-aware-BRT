@@ -428,6 +428,8 @@ body { font-family: system-ui, "Microsoft YaHei", sans-serif; }
 .edge.route-edge { stroke: var(--route-ink); stroke-width: 3.5; }
 .tree-node.route-junction circle { stroke: #3d2355; stroke-width: 4.6; }
 .edge.route-shared { stroke-width: 5; }
+.tree-node.side-pattern circle { fill: color-mix(in srgb, var(--side-ink) 20%, white); stroke: var(--side-ink); stroke-width: 2.8; }
+.edge.side-pattern { stroke: var(--side-ink); stroke-opacity: 0.75; stroke-width: 2.8; }
 
 #pattern-result { font-size: 13px; overflow-wrap: anywhere; }
 #pattern-result ul { max-height: 14rem; overflow-y: auto; padding-left: 1.3em; }

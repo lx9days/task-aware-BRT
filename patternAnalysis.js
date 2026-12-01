@@ -2,7 +2,7 @@
 // positions change. The interned shapes and their similarity scores survive edits to the layout.
 const catalogs = new WeakMap();
 
-function catalogFor(index) {
+export function getShapeCatalog(index) {
   if (catalogs.has(index)) return catalogs.get(index);
   const stats = new Map();
   const signatures = new Map();
@@ -61,7 +61,7 @@ export function analyzePatternSearch(index, { referenceId, kind = "exact", thres
   const issue = validatePatternSearchOptions({ kind, threshold });
   if (issue) return { ...result, message: issue };
 
-  const { stats, similarity } = catalogFor(index);
+  const { stats, similarity } = getShapeCatalog(index);
   const reference = stats.get(referenceId);
   const [start, end] = index.subtreeRange.get(referenceId);
   for (const id of index.preorder) {
@@ -85,7 +85,7 @@ export function analyzePatternSearch(index, { referenceId, kind = "exact", thres
 // subsequently enumerates every match, including other and nested occurrences.
 export function discoverPatternExamples(index, { kind = "exact", threshold = 0.8 } = {}) {
   if (validatePatternSearchOptions({ kind, threshold })) return [];
-  const { stats } = catalogFor(index);
+  const { stats } = getShapeCatalog(index);
   if (kind === "similar") {
     return index.structureMatcher.detect(threshold, 2).map(({ rootA, rootB, similarity }) => ({
       referenceId: rootA, ids: [rootA, rootB], size: stats.get(rootA).size, similarity
@@ -153,7 +153,7 @@ export function analyzePatternOutliers(index, { parentId = null, threshold = 0.8
   if (!validThreshold(threshold)) return { ...empty, message: "相似度应在 0 到 1 之间。" };
   if (parentId != null && !index.nodeMap.has(parentId)) return { ...empty, message: "所选父节点不存在。" };
   const parents = parentId == null ? index.preorder.filter(id => index.nodeMap.get(id).children.length >= 3) : [parentId];
-  const catalog = catalogFor(index);
+  const catalog = getShapeCatalog(index);
   const cohorts = parents.map(id => analyzeSiblings(index, catalog, id, threshold));
   const count = cohorts.reduce((total, c) => total + c.outliers.length, 0);
   let message = cohorts.length ? `检查 ${cohorts.length} 组同级分支，发现 ${count} 个异常分支。` : "全树没有至少含三个直属分支的父节点。";

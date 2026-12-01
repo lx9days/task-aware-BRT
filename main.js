@@ -1,6 +1,6 @@
-import { renderTreeLegend } from "./treeLegend.js";
+import { renderTreeLegend } from "./treeLegend.js?v=f8c9fe0d";
 import { createPatternControls, isPatternMode } from "./patternControls.js";
-import { createPathControls, isPathMode, showPathAnalysis } from "./pathControls.js?v=20d4827c";
+import { createPathControls, isPathMode, showPathAnalysis } from "./pathControls.js?v=30a7539a";
 import { compareGroupColors } from "./comparisonDiff.js";
 import { datasets } from "./layout.js";
 import {
@@ -8,7 +8,7 @@ import {
   listNodes,
   taskModes,
   updateIncrementalLayoutSession
-} from "./taskAwareLayout.js";
+} from "./taskAwareLayout.js?v=3105883f";
 
 const d3 = window.d3;
 const elements = Object.fromEntries([

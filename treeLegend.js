@@ -39,6 +39,10 @@ export function renderTreeLegend(mode, highlight, hasSelection) {
   add("未高亮");
   if (!highlight) {
     if (hasSelection && draftLabels[mode]) add(draftLabels[mode], "selected", null);
+  } else if (mode === "pathPattern") {
+    for (const { label, className, roots } of highlight.sidePatterns) {
+      add(label + " · " + roots.length + " 处", className, className);
+    }
   } else {
     const nodes = classTokens(highlight.nodeClasses);
     const edges = classTokens(highlight.edgeClasses);
@@ -69,8 +73,6 @@ export function renderTreeLegend(mode, highlight, hasSelection) {
       const shared = edges.has("route-shared") ? "多条路径共享的节点和边" : "多条路径共享的节点";
       mark("route-shared", shared, "route-node route-shared", "route-edge route-shared");
       if (nodes.has("route-junction")) add("分歧、汇合或交汇点", "route-node route-shared route-junction", null);
-      mark("compare-shared", "对应步上的共有侧枝");
-      mark("compare-different", "对应步上的差异侧枝");
     }
   }
   list.replaceChildren(items);

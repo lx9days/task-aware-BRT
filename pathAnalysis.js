@@ -1,4 +1,5 @@
-import { compareGroupColors, prepareLayoutGroups } from "./comparisonDiff.js";
+import { getShapeCatalog } from "./patternAnalysis.js?v=f38333b6";
+import { prepareLayoutGroups } from "./comparisonDiff.js";
 import { maximumWeightAssignment } from "./structureMatching.js";
 
 // Walk upwards to the LCA, keeping the requested start-to-end direction.
@@ -106,9 +107,35 @@ function matchSideForests(index, reference, peer) {
   return new Map(assignment.map(([i, j]) => [reference[i], candidates[i][j].group]));
 }
 
-function mergeColor(map, id, style) {
-  // The same physical side branch can appear at distinct steps on overlapping routes.
-  if (map.get(id) !== "compare-different") map.set(id, style);
+function sidePatternLabel({ shape, size, leaves, height }) {
+  if (size === 1) return "单叶";
+  if (leaves === 1) return size + " 节点链";
+  if (height === 1) return leaves === 2 ? "双叶叉" : leaves + " 叶叉";
+  return `模式 ${shape + 1}（${size} 个节点，${leaves} 片叶）`;
+}
+
+function classifySideBranches(index, roots) {
+  const { stats } = getShapeCatalog(index);
+  const byShape = new Map(), sideNodes = new Map(), sideEdges = new Map();
+  for (const root of roots) {
+    const info = stats.get(root);
+    if (!byShape.has(info.shape)) {
+      byShape.set(info.shape, {
+        shape: info.shape,
+        className: "side-pattern shape-" + info.shape,
+        label: sidePatternLabel(info),
+        roots: []
+      });
+    }
+    const pattern = byShape.get(info.shape);
+    pattern.roots.push(root);
+    for (const id of index.subtreeNodes.get(root)) {
+      sideNodes.set(id, pattern.className);
+      // Incoming edges are indexed by child, including the edge from the route to this root.
+      sideEdges.set(id, pattern.className);
+    }
+  }
+  return { sidePatterns: [...byShape.values()].sort((a, b) => a.shape - b.shape), sideNodes, sideEdges };
 }
 
 function branchPattern(index, paths, pathNodes) {
@@ -120,7 +147,7 @@ function branchPattern(index, paths, pathNodes) {
       id = index.parent.get(id);
     }
   }
-  const steps = [], sideGroups = [], sideNodes = new Map(), sideEdges = new Map();
+  const steps = [], sideGroups = [], sideRoots = new Set();
   const length = Math.max(...paths.map(path => path.length));
   for (let i = 0; i < length; i++) {
     const nodes = paths.map(path => path[i] ?? null);
@@ -128,7 +155,7 @@ function branchPattern(index, paths, pathNodes) {
     // deeper in its subtree. Incoming parent edges are never side branches.
     const branches = nodes.map(id => id == null ? [] : index.nodeMap.get(id).children.filter(child => !covered.has(child)));
     const groups = [];
-    const classified = new Set();
+    for (const root of branches.flat()) sideRoots.add(root);
     if (branches.every(roots => roots.length)) {
       const [reference, ...others] = branches;
       const mappings = others.map(peer => matchSideForests(index, reference, peer));
@@ -139,27 +166,11 @@ function branchPattern(index, paths, pathNodes) {
         const family = { step: i, roots, groups: comparisons };
         groups.push(family);
         sideGroups.push(family);
-        const colors = compareGroupColors(index, comparisons);
-        for (const [id, color] of colors.nodes) mergeColor(sideNodes, id, color);
-        for (const [id, color] of colors.edges) mergeColor(sideEdges, id, color);
-        for (const id of roots) {
-          classified.add(id);
-          mergeColor(sideEdges, id, colors.nodes.get(id));
-        }
-      }
-    }
-    for (const roots of branches) {
-      for (const root of roots) {
-        if (classified.has(root)) continue;
-        for (const id of index.subtreeNodes.get(root)) {
-          mergeColor(sideNodes, id, "compare-different");
-          mergeColor(sideEdges, id, "compare-different");
-        }
       }
     }
     steps.push({ index: i, nodes, branches, groups });
   }
-  return { steps, sideGroups, sideNodes, sideEdges };
+  return { steps, sideGroups, ...classifySideBranches(index, sideRoots) };
 }
 
 export function analyzePaths(index, endpointPairs, mode) {
@@ -184,6 +195,6 @@ export function analyzePaths(index, endpointPairs, mode) {
   const relationship = relations(index, paths);
   const sides = mode === "pathPattern"
     ? branchPattern(index, paths, relationship.nodePaths.keys())
-    : { steps: [], sideGroups: [], sideNodes: new Map(), sideEdges: new Map() };
+    : { steps: [], sideGroups: [], sidePatterns: [], sideNodes: new Map(), sideEdges: new Map() };
   return { valid: true, paths, pathLcas, lcaId, ...relationship, ...sides };
 }
