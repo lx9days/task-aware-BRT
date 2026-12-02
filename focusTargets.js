@@ -1,5 +1,3 @@
-import { pathRouteMembership } from "./pathAnalysis.js";
-
 function addSubtree(index, root, nodes) {
   for (const id of index.subtreeNodes.get(root) ?? []) nodes.add(id);
 }
@@ -73,7 +71,7 @@ function focusOutliers(index, pattern, parentId, inspectId, focus, context) {
 }
 
 export function resolveFocusTargets(index, {
-  mode = "overview", task, compareRoots = [], pathPairs = [], patternNode, inspectId
+  mode = "overview", task, inspectId
 } = {}) {
   const focusIds = new Set(), contextIds = new Set();
   const inspect = index.nodeMap.has(inspectId) ? inspectId : null;
@@ -81,20 +79,15 @@ export function resolveFocusTargets(index, {
   if (mode === "compare") {
     const comparison = result?.compare;
     const roots = comparison?.rootIds ?? (comparison?.groups
-      ? comparison.groups.flatMap(group => [group.rootA, group.rootB]) : compareRoots);
+      ? comparison.groups.flatMap(group => [group.rootA, group.rootB]) : []);
     // Unique and shared descendants are equally important for a comparison.
     for (const root of roots) addSubtree(index, root, focusIds);
   } else if (mode === "patternSearch") {
-    focusSearch(index, result?.pattern, result?.pattern?.referenceId ?? patternNode, inspect, focusIds, contextIds);
+    focusSearch(index, result?.pattern, result?.pattern?.referenceId, inspect, focusIds, contextIds);
   } else if (mode === "patternOutlier") {
-    focusOutliers(index, result?.pattern, patternNode, inspect, focusIds, contextIds);
+    focusOutliers(index, result?.pattern, result?.parentId, inspect, focusIds, contextIds);
   } else if (mode === "trace" || mode === "pathRelation" || mode === "pathPattern") {
     if (result?.analysis?.valid) focusPaths(index, mode, result.analysis, inspect, focusIds, contextIds);
-    else {
-      const preview = pathRouteMembership(index, pathPairs);
-      for (const id of preview.nodePaths.keys()) focusIds.add(id);
-      for (const id of pathPairs.flat()) if (index.nodeMap.has(id)) focusIds.add(id);
-    }
   }
   // An explicit inspection outside the automatic scope still needs to be visible.
   if (inspect != null && !focusIds.has(inspect)) addSubtree(index, inspect, focusIds);

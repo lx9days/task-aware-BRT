@@ -30,7 +30,7 @@ export function pathPickState(paths, order, requestedSlot = null) {
   return { slot: requestedSlot ?? empty, ready: empty == null, issue: "" };
 }
 
-export function createPathControls({ fillChoices, onEdit, onRun }) {
+export function createPathControls({ fillChoices, onEdit, onRun, onClear }) {
   const el = name => document.getElementById("path-" + name);
   const order = el("pick-order");
   const names = ["起点", "终点"];
@@ -112,7 +112,7 @@ export function createPathControls({ fillChoices, onEdit, onRun }) {
   }
   order.addEventListener("change", () => { requestedSlot = null; refresh(); });
   el("add").addEventListener("click", () => { paths.push([null, null]); renderRows(); edit(); });
-  el("clear").addEventListener("click", () => { blank(); renderRows(); edit(); });
+  el("clear").addEventListener("click", () => { onClear?.(); blank(); renderRows(); edit(); });
   el("example").addEventListener("click", () => {
     paths = (mode === "trace" ? examples.slice(0, 1) : examples).map(pair => [...pair]);
     renderRows(); edit();

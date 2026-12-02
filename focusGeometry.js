@@ -55,12 +55,36 @@ function coordinateMap(axis, focusScale) {
   };
 }
 
-export function buildFocusProjection(layout, focusIds, contextIds, { zoom = false, dim = false } = {}) {
+// Nearby siblings stay more legible than distant branches. Distances depend
+// only on topology, so the view can reuse them throughout an animation.
+export function backgroundDistances(links, focus) {
+  const neighbors = new Map();
+  for (const {source, target} of links) {
+    if (!neighbors.has(source.id)) neighbors.set(source.id, []);
+    if (!neighbors.has(target.id)) neighbors.set(target.id, []);
+    neighbors.get(source.id).push(target.id);
+    neighbors.get(target.id).push(source.id);
+  }
+  const queue = [...focus], distances = new Map(queue.map(id => [id, 0]));
+  for (let i = 0; i < queue.length; i++) {
+    const id = queue[i], depth = distances.get(id);
+    if (depth >= 5) continue;
+    for (const adjacent of neighbors.get(id) ?? []) {
+      if (distances.has(adjacent)) continue;
+      distances.set(adjacent, depth + 1);
+      queue.push(adjacent);
+    }
+  }
+  return distances;
+}
+
+export function buildFocusProjection(layout, focusIds, contextIds, { zoom = false, dim = false } = {}, distances) {
   const { nodes, links = [] } = layout;
   const focus = focusIds instanceof Set ? focusIds : new Set(focusIds);
   const context = contextIds instanceof Set ? contextIds : new Set(contextIds);
   const focusNodes = nodes.filter(node => focus.has(node.id));
   const active = focusNodes.length > 0;
+  if (dim && active) distances ??= backgroundDistances(links, focus);
   let mapX = x => x, mapY = y => y;
   let focusScale = 1;
   if (zoom && active) {
@@ -81,7 +105,10 @@ export function buildFocusProjection(layout, focusIds, contextIds, { zoom = fals
     } else if (active) {
       const connector = context.has(node.id);
       if (zoom) scale = connector ? 0.88 : minBackgroundScale;
-      if (dim) opacity = connector ? 0.70 : 0.30;
+      if (dim) {
+        const distance = distances.get(node.id) ?? 6;
+        opacity = connector ? 0.70 : 0.24 + 0.30 * Math.exp(-(distance - 1) / 1.6);
+      }
     }
     result.set(node.id, { x: mapX(node.x), y: mapY(node.y), scale, opacity });
   }

@@ -33,6 +33,8 @@ for (const n of nodes) {
 }
 assert.equal(dimmed.get("a").opacity, 1);
 assert.ok(dimmed.get("r").opacity < 1 && dimmed.get("r").opacity > dimmed.get("u").opacity);
+assert.ok(dimmed.get("u").opacity > dimmed.get("u1").opacity);
+assert.ok(dimmed.get("u1").opacity > dimmed.get("u2").opacity);
 const both = projection({ dim:true, zoom:true });
 for (const n of nodes) assert.deepEqual(both.get(n.id), {...zoomed.get(n.id), opacity:dimmed.get(n.id).opacity});
 for (const opts of [{}, {zoom:true, dim:true}]) {

@@ -1,6 +1,6 @@
 import { renderTreeLegend } from "./treeLegend.js?v=44ae00e4";
 import { createPatternControls, isPatternMode } from "./patternControls.js";
-import { createPathControls, isPathMode, previewPathPattern, showPathAnalysis } from "./pathControls.js?v=c1c1b052";
+import { createPathControls, isPathMode, previewPathPattern, showPathAnalysis } from "./pathControls.js?v=submit-focus-1";
 import { compareGroupColors } from "./comparisonDiff.js";
 import { datasets } from "./layout.js";
 import {
@@ -10,8 +10,9 @@ import {
   updateIncrementalLayoutSession
 } from "./taskAwareLayout.js?v=cf861e45";
 
-import { createFocusDisplay } from "./focusDisplay.js";
-import { resolveFocusTargets } from "./focusTargets.js";
+import { createFocusDisplay } from "./focusDisplay.js?v=soft-focus-2";
+import { updateFocusSurface } from "./focusSurface.js";
+import { resolveFocusTargets } from "./focusTargets.js?v=submitted-1";
 
 const d3 = window.d3;
 const elements = Object.fromEntries([
@@ -37,12 +38,16 @@ let latestAware = updateIncrementalLayoutSession(session, { mode: "overview" });
 let focusDisplay = createFocusDisplay();
 let focusFrame = 0;
 let focusTask = null;
-let draftPaths = [];
 let pickingFocus = false;
 
 function clearInspection() {
   pickingFocus = false;
   elements["focus-node"].value = "";
+}
+
+function clearTaskFocus() {
+  focusTask = null;
+  clearInspection();
 }
 
 function focusOptions() {
@@ -54,11 +59,10 @@ function syncFocus() {
   const enabled = opts.zoom || opts.dim;
   const inspectId = elements["focus-node"].value || null;
   const targets = resolveFocusTargets(session.index, {
-    mode: state.mode, task: focusTask, compareRoots: state.compareRoots,
-    pathPairs: draftPaths, patternNode: isPatternMode(state.mode) ? patternControls.selected() : null, inspectId
+    mode: state.mode, task: focusTask, inspectId
   });
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  focusDisplay.configure(targets, opts, reducedMotion ? 0 : 320);
+  focusDisplay.configure(targets, opts, reducedMotion ? 0 : 500);
   if (!enabled) pickingFocus = false;
   elements["focus-node"].disabled = !enabled;
   elements["focus-pick"].disabled = !enabled;
@@ -66,29 +70,27 @@ function syncFocus() {
   elements["focus-pick"].setAttribute("aria-pressed", String(pickingFocus));
   elements["focus-status"].textContent = !enabled ? "原比例、原透明度" : pickingFocus
     ? "点选树节点查看，再点按钮结束选焦点。"
-    : inspectId ? "查看 " + inspectId : targets.focusIds.size ? "跟随当前任务" : "选择任务或指定焦点";
+    : inspectId ? "查看 " + inspectId : targets.focusIds.size ? "跟随已提交的任务" : "提交任务后自动聚焦，也可手动查看";
 }
 
 const pathControls = createPathControls({
   fillChoices: choices,
   onEdit(pairs) {
-    draftPaths = pairs;
-    focusTask = null;
-    clearInspection();
+    pickingFocus = false;
     syncFocus();
     pathHighlight = state.mode === "pathPattern" ? previewPathPattern(session.index, pairs) : null;
     elements["selection-note"].textContent = "路径端点已更新，等待运行。";
     updateLegend();
     redrawCanvas();
   },
+  onClear: clearTaskFocus,
   onRun(paths) { runTask({ paths }); }
 });
 
 const patternControls = createPatternControls({
   fillChoices: choices,
   onEdit() {
-    focusTask = null;
-    clearInspection();
+    pickingFocus = false;
     syncFocus();
     patternHighlight = null;
     elements["selection-note"].textContent = "条件已更新，等待运行。";
@@ -123,7 +125,6 @@ function resetPatternControls() {
 }
 
 function resetPathControls() {
-  draftPaths = [];
   pathHighlight = null;
   if (!isPathMode(state.mode)) return;
   const dataset = datasets[state.datasetId];
@@ -316,8 +317,6 @@ function loadNodeChoices() {
 }
 
 function clearComparison() {
-  focusTask = null;
-  clearInspection();
   state.compareRoots.fill(null);
   comparisonHighlight = null;
 }
@@ -573,8 +572,6 @@ function handleNodeSelection(svgElement, node) {
   if (state.compareRoots.every(Boolean)) clearComparison();
   const slot = state.compareRoots.indexOf(null);
   comparisonHighlight = null;
-  focusTask = null;
-  clearInspection();
   state.compareRoots[slot] = node.id;
   updateControls();
   redrawCanvas();
@@ -635,6 +632,7 @@ function draw(svgElement, layout, opacity = 1) {
       handleNodeSelection(svgElement, node);
     });
   nodes.selectAll("circle").data((node) => [node]).join("circle").attr("r", (node) => node.radius);
+  nodes.each(function(node) { updateFocusSurface(this, node); });
   nodes.selectAll("text").data((node) => [node]).join("text")
     .attr("dy", (node) => node.radius + 17).text((node) => node.label);
   nodes.selectAll("title").data((node) => [node]).join("title")
@@ -691,6 +689,7 @@ function drawWithoutD3(svgElement, layout, opacity = 1) {
     group.setAttribute("class", nodeClass(node.id, selected));
     group.setAttribute("transform", nodeTransform(node));
     group.setAttribute("opacity", node.viewOpacity ?? 1);
+    updateFocusSurface(group, node);
   }
 }
 
@@ -699,7 +698,7 @@ function resetSession() {
   cancelAnimationFrame(focusFrame);
   focusFrame = 0;
   focusDisplay = createFocusDisplay();
-  draftPaths = [];
+  clearTaskFocus();
   clearComparison();
   pathHighlight = null;
   patternHighlight = null;
@@ -732,7 +731,8 @@ function runTask({ mode = state.mode, autoCompare = false, paths, patternOptions
     comparisonHighlight = buildComparisonHighlight(compare);
   }
   clearInspection();
-  focusTask = nextAware.task;
+  // Only a submitted task may replace the automatic focus; input rows are drafts.
+  focusTask = { ...nextAware.task, parentId: patternOptions?.parentId };
   updateControls();
   elements["policy-task"].textContent = nextAware.task.mode;
   elements["policy-ordering"].textContent = nextAware.aware.policy.ordering;
@@ -765,6 +765,7 @@ for (const mode of Object.values(taskModes)) {
     if (changed) clearComparison();
     state.mode = mode.id;
     if (changed) {
+      clearTaskFocus();
       resetPathControls();
       resetPatternControls();
     }
@@ -793,8 +794,7 @@ elements["dataset-select"].addEventListener("change", () => {
 });
 elements["compare-count"].addEventListener("change", () => {
   const count = Number(elements["compare-count"].value);
-  clearInspection();
-  focusTask = null;
+  pickingFocus = false;
   state.compareRoots = Array.from({ length: count }, (_, i) => state.compareRoots[i] ?? null);
   comparisonHighlight = null;
   updateControls();
@@ -803,8 +803,7 @@ elements["compare-count"].addEventListener("change", () => {
 compareSelects.forEach((select, i) => {
   select.addEventListener("change", () => {
     comparisonHighlight = null;
-    clearInspection();
-    focusTask = null;
+    pickingFocus = false;
     state.compareRoots[i] = select.value || null;
     updateControls();
     redrawCanvas();
@@ -818,6 +817,7 @@ document.getElementById("detect-similar").addEventListener("click", () => {
   runTask({ autoCompare: true });
 });
 document.getElementById("clear-compare").addEventListener("click", () => {
+  clearTaskFocus();
   clearComparison();
   updateControls();
   redrawCanvas();

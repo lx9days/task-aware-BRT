@@ -12,12 +12,16 @@ const compare = createIncrementalLayoutSession("multiComparisons");
   const roots = ["A", "B", "C", "D"];
   const expected = roots.flatMap(root => compare.index.subtreeNodes.get(root));
   const { task } = updateIncrementalLayoutSession(compare, { mode: "compare", rootIds: roots });
-  for (const options of [{ compareRoots: roots }, { task, inspectId: "C" }]) {
+  for (const options of [{ task }, { task, inspectId: "C" }]) {
     const { focusIds, contextIds } = resolveFocusTargets(compare.index, { mode: "compare", ...options });
     expectOnly(focusIds, expected);
     assert.ok(contextIds.has(compare.index.rootId));
     assert.ok(!contextIds.has("U"));
     assert.ok([...contextIds].every(id => !focusIds.has(id)));
+  }
+  for (const draft of [["A"], roots]) {
+    expectOnly(resolveFocusTargets(compare.index, { mode: "compare", compareRoots: draft }).focusIds, []);
+    expectOnly(resolveFocusTargets(compare.index, { mode: "compare", task, compareRoots: ["U"] }).focusIds, expected);
   }
   const extra = resolveFocusTargets(compare.index, { mode: "compare", task, inspectId: "U" });
   for (const id of [...expected, ...compare.index.subtreeNodes.get("U")]) assert.ok(extra.focusIds.has(id));
@@ -32,8 +36,9 @@ for (const [mode, dataset] of [["trace", "pathTraceCase"], ["pathRelation", "pat
   const { task } = updateIncrementalLayoutSession(session, { mode, paths: pathPairs });
   const targets = inspectId => resolveFocusTargets(session.index, { task, mode, inspectId });
   const draft = resolveFocusTargets(session.index, { mode, pathPairs: [pathPairs[0], ["U", null]] });
-  assert.ok(draft.focusIds.has("U"));
-  for (const id of task.analysis.paths[0]) assert.ok(draft.focusIds.has(id));
+  expectOnly(draft.focusIds, []);
+  expectOnly(resolveFocusTargets(session.index, { mode, pathPairs }).focusIds, []);
+  expectOnly(resolveFocusTargets(session.index, { mode, task, pathPairs: [["U", null]] }).focusIds, targets().focusIds);
   if (mode === "trace") {
     expectOnly(targets().focusIds, task.analysis.paths[0]);
     const focused = targets("V");
@@ -58,6 +63,9 @@ for (const [mode, dataset] of [["trace", "pathTraceCase"], ["pathRelation", "pat
 }
 
 const patterns = createIncrementalLayoutSession("structuralPatterns");
+for (const mode of ["patternSearch", "patternOutlier"]) {
+  expectOnly(resolveFocusTargets(patterns.index, {mode, patternNode: "P"}).focusIds, []);
+}
 {
   const mode = "patternSearch";
   const { task } = updateIncrementalLayoutSession(patterns, { mode, referenceId: "A", kind: "similar", threshold: 0.8 });

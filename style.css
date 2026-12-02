@@ -383,6 +383,7 @@ body { font-family: system-ui, "Microsoft YaHei", sans-serif; }
 .policy-card dt { font-size: 12px; color: var(--muted); margin-top: 10px; }
 .policy-card dd { margin: 3px 0 0; overflow-wrap: anywhere; font-size: 13px; line-height: 1.5; }
 #selection-note { font-size: 12px; line-height: 1.6; margin-bottom: 0; }
+.tree-content .edge { pointer-events: none; }
 .edge { fill: none; stroke: #a6a6a6; stroke-width: 1.5; }
 .edge.path-edge { stroke: #d26935; stroke-width: 3; }
 .tree-node { cursor: pointer; }
@@ -458,3 +459,6 @@ body { font-family: system-ui, "Microsoft YaHei", sans-serif; }
 .focus-tools select, .focus-tools button { font: inherit; font-size: 13px; max-width: 15em; }
 .focus-tools button[aria-pressed="true"] { background: var(--text); color: white; }
 #focus-status { font-size: 12px; color: var(--muted); }
+
+/* Paint the focus sheen inside the semantic circle and let clicks reach it. */
+.tree-node > .focus-glaze { pointer-events: none; stroke: none; }
