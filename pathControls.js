@@ -30,7 +30,7 @@ export function pathPickState(paths, order, requestedSlot = null) {
   return { slot: requestedSlot ?? empty, ready: empty == null, issue: "" };
 }
 
-export function createPathControls({ fillChoices, onEdit, onRun, onClear }) {
+export function createPathControls({ fillChoices, onEdit, onRun, onClear, onStartRound }) {
   const el = name => document.getElementById("path-" + name);
   const order = el("pick-order");
   const names = ["起点", "终点"];
@@ -147,6 +147,7 @@ export function createPathControls({ fillChoices, onEdit, onRun, onClear }) {
         for (const pair of paths) pair.fill(null);
         slot = [0, 0];
       }
+      if (paths.every(pair => pair.every(id => id == null))) onStartRound?.();
       paths[slot[0]][slot[1]] = id;
       edit();
     },

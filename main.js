@@ -1,6 +1,6 @@
 import { renderTreeLegend } from "./treeLegend.js?v=44ae00e4";
 import { createPatternControls, isPatternMode } from "./patternControls.js";
-import { createPathControls, isPathMode, previewPathPattern, showPathAnalysis } from "./pathControls.js?v=submit-focus-1";
+import { createPathControls, isPathMode, previewPathPattern, showPathAnalysis } from "./pathControls.js?v=next-round-1";
 import { compareGroupColors } from "./comparisonDiff.js";
 import { datasets } from "./layout.js";
 import {
@@ -83,6 +83,7 @@ const pathControls = createPathControls({
     updateLegend();
     redrawCanvas();
   },
+  onStartRound: restorePreviousComparison,
   onClear: clearTaskFocus,
   onRun(paths) { runTask({ paths }); }
 });
@@ -351,7 +352,7 @@ function updateControls() {
   const ready = selected.length === count && unique;
   let message = "已选 " + selected.length + " / " + count + " 棵，选齐后点击 Compare。";
   if (comparisonHighlight) {
-    message = "蓝色为共同部分，红色为差异。选择节点可开始下一组。";
+    message = "蓝色为共同部分，红色为差异。点下一组的第一个节点即可恢复原视图。";
   } else if (!unique) {
     message = "每个位置请选择不同的节点。";
   } else if (ready) {
@@ -569,6 +570,7 @@ function handleNodeSelection(svgElement, node) {
     return;
   }
   state.mode = "compare";
+  restorePreviousComparison();
   if (state.compareRoots.every(Boolean)) clearComparison();
   const slot = state.compareRoots.indexOf(null);
   comparisonHighlight = null;
@@ -712,6 +714,17 @@ function resetSession() {
   resetAllViewports();
 }
 
+function restoreStandardView() {
+  resetSession();
+  runTask({ mode: "overview" });
+}
+
+// Changing a draft slot or inspecting a result is different from starting a new comparison.
+function restorePreviousComparison() {
+  if (latestAware.task.mode !== state.mode) return;
+  if (state.mode === "compare" || state.mode === "pathPattern") restoreStandardView();
+}
+
 function runTask({ mode = state.mode, autoCompare = false, paths, patternOptions } = {}) {
   const task = { mode, rootIds: [...state.compareRoots], paths, autoCompare, ...patternOptions };
   const currentFrame = captureCurrentFrame();
@@ -802,9 +815,12 @@ elements["compare-count"].addEventListener("change", () => {
 });
 compareSelects.forEach((select, i) => {
   select.addEventListener("change", () => {
+    // Restoring the view refreshes the selectors. Keep the user's first choice.
+    const id = select.value || null;
+    if (id) restorePreviousComparison();
     comparisonHighlight = null;
     pickingFocus = false;
-    state.compareRoots[i] = select.value || null;
+    state.compareRoots[i] = id;
     updateControls();
     redrawCanvas();
   });
@@ -824,8 +840,7 @@ document.getElementById("clear-compare").addEventListener("click", () => {
 });
 elements["reset-layout"].addEventListener("click", () => {
   state.mode = "overview";
-  resetSession();
-  runTask();
+  restoreStandardView();
 });
 elements["reset-view"].addEventListener("click", () => {
   clearInspection();
