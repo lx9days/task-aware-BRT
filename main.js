@@ -10,6 +10,9 @@ import {
   updateIncrementalLayoutSession
 } from "./taskAwareLayout.js?v=cf861e45";
 
+import { createFocusDisplay } from "./focusDisplay.js";
+import { resolveFocusTargets } from "./focusTargets.js";
+
 const d3 = window.d3;
 const elements = Object.fromEntries([
   "task-buttons", "dataset-select", "compare-controls", "compare-count", "slot-c", "slot-d",
@@ -17,7 +20,7 @@ const elements = Object.fromEntries([
   "policy-alignment", "policy-objective", "policy-stop", "policy-actions",
   "policy-region", "selection-note", "aware-tree",
   "compare-hint", "run-compare", "aware-metrics", "aware-description", "reset-layout",
-  "reset-view"
+  "reset-view", "focus-node", "focus-zoom", "focus-dim", "focus-pick", "focus-status"
 ].map((id) => [id, document.getElementById(id)]));
 
 const compareSelects = ["a", "b", "c", "d"].map(slot => document.getElementById("compare-" + slot));
@@ -31,9 +34,48 @@ let animation = null;
 let animationFrameId = 0;
 let latestAware = updateIncrementalLayoutSession(session, { mode: "overview" });
 
+let focusDisplay = createFocusDisplay();
+let focusFrame = 0;
+let focusTask = null;
+let draftPaths = [];
+let pickingFocus = false;
+
+function clearInspection() {
+  pickingFocus = false;
+  elements["focus-node"].value = "";
+}
+
+function focusOptions() {
+  return { zoom: elements["focus-zoom"].checked, dim: elements["focus-dim"].checked };
+}
+
+function syncFocus() {
+  const opts = focusOptions();
+  const enabled = opts.zoom || opts.dim;
+  const inspectId = elements["focus-node"].value || null;
+  const targets = resolveFocusTargets(session.index, {
+    mode: state.mode, task: focusTask, compareRoots: state.compareRoots,
+    pathPairs: draftPaths, patternNode: isPatternMode(state.mode) ? patternControls.selected() : null, inspectId
+  });
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  focusDisplay.configure(targets, opts, reducedMotion ? 0 : 320);
+  if (!enabled) pickingFocus = false;
+  elements["focus-node"].disabled = !enabled;
+  elements["focus-pick"].disabled = !enabled;
+  elements["focus-pick"].textContent = pickingFocus ? "结束选焦点" : "在图上选焦点";
+  elements["focus-pick"].setAttribute("aria-pressed", String(pickingFocus));
+  elements["focus-status"].textContent = !enabled ? "原比例、原透明度" : pickingFocus
+    ? "点选树节点查看，再点按钮结束选焦点。"
+    : inspectId ? "查看 " + inspectId : targets.focusIds.size ? "跟随当前任务" : "选择任务或指定焦点";
+}
+
 const pathControls = createPathControls({
   fillChoices: choices,
   onEdit(pairs) {
+    draftPaths = pairs;
+    focusTask = null;
+    clearInspection();
+    syncFocus();
     pathHighlight = state.mode === "pathPattern" ? previewPathPattern(session.index, pairs) : null;
     elements["selection-note"].textContent = "路径端点已更新，等待运行。";
     updateLegend();
@@ -45,6 +87,9 @@ const pathControls = createPathControls({
 const patternControls = createPatternControls({
   fillChoices: choices,
   onEdit() {
+    focusTask = null;
+    clearInspection();
+    syncFocus();
     patternHighlight = null;
     elements["selection-note"].textContent = "条件已更新，等待运行。";
     updateLegend();
@@ -52,6 +97,13 @@ const patternControls = createPatternControls({
   },
   onRun(patternOptions) { runTask({ patternOptions }); },
   locate(id) {
+    const opts = focusOptions();
+    if (opts.zoom || opts.dim) {
+      elements["focus-node"].value = id;
+      syncFocus();
+      redrawCanvas();
+      return;
+    }
     const svg = elements["aware-tree"];
     const camera = getViewport(svg);
     const point = session.target.get(id);
@@ -71,6 +123,7 @@ function resetPatternControls() {
 }
 
 function resetPathControls() {
+  draftPaths = [];
   pathHighlight = null;
   if (!isPathMode(state.mode)) return;
   const dataset = datasets[state.datasetId];
@@ -256,11 +309,15 @@ function choices(select, nodes, selected) {
 function loadNodeChoices() {
   const nodes = listNodes(datasets[state.datasetId].root);
   for (const select of compareSelects) choices(select, nodes, null);
+  choices(elements["focus-node"], nodes, null);
+  elements["focus-node"].options[0].textContent = "跟随当前任务";
   resetPathControls();
   resetPatternControls();
 }
 
 function clearComparison() {
+  focusTask = null;
+  clearInspection();
   state.compareRoots.fill(null);
   comparisonHighlight = null;
 }
@@ -277,6 +334,7 @@ function updateLegend() {
 }
 
 function updateControls() {
+  syncFocus();
   updateLegend();
   const { mode, compareRoots } = state;
   elements["aware-tree"].parentElement.dataset.task = mode;
@@ -497,6 +555,12 @@ function describeRegion(report) {
 
 function handleNodeSelection(svgElement, node) {
   if (isSuppressedClick(svgElement)) return;
+  if (pickingFocus) {
+    elements["focus-node"].value = node.id;
+    syncFocus();
+    redrawCanvas();
+    return;
+  }
   if (isPatternMode(state.mode)) {
     patternControls.select(node.id);
     return;
@@ -509,6 +573,8 @@ function handleNodeSelection(svgElement, node) {
   if (state.compareRoots.every(Boolean)) clearComparison();
   const slot = state.compareRoots.indexOf(null);
   comparisonHighlight = null;
+  focusTask = null;
+  clearInspection();
   state.compareRoots[slot] = node.id;
   updateControls();
   redrawCanvas();
@@ -522,8 +588,24 @@ function ensureViewport(svgElement, layout) {
   }
 }
 
+function nodeTransform(node) {
+  const position = `translate(${node.x},${node.y})`;
+  return node.viewScale && node.viewScale !== 1 ? position + ` scale(${node.viewScale})` : position;
+}
+
+function edgeOpacity(edge) {
+  return Math.min(edge.source.viewOpacity ?? 1, edge.target.viewOpacity ?? 1);
+}
+
 function draw(svgElement, layout, opacity = 1) {
   ensureViewport(svgElement, layout);
+  layout = focusDisplay.project(layout);
+  if (focusDisplay.animating && !animation && !focusFrame) {
+    focusFrame = requestAnimationFrame(() => {
+      focusFrame = 0;
+      if (!animation) redrawCanvas();
+    });
+  }
   if (!d3) {
     drawWithoutD3(svgElement, layout, opacity);
     return;
@@ -538,11 +620,13 @@ function draw(svgElement, layout, opacity = 1) {
   applyViewportTransform(svgElement);
   inner.selectAll("path.edge").data(layout.links, (edge) => edge.target.id).join("path")
     .attr("class", (edge) => edgeClass(edge))
+    .attr("opacity", edgeOpacity)
     .attr("d", (edge) => `M${edge.source.x},${edge.source.y} L${edge.target.x},${edge.target.y}`);
   const selected = highlightedNodes();
   const nodes = inner.selectAll("g.tree-node").data(layout.nodes, (node) => node.id).join("g")
     .attr("class", (node) => nodeClass(node.id, selected))
-    .attr("transform", (node) => `translate(${node.x},${node.y})`)
+    .attr("transform", nodeTransform)
+    .attr("opacity", node => node.viewOpacity ?? 1)
     .on("pointerdown", (event) => {
       event.stopPropagation();
     })
@@ -557,52 +641,65 @@ function draw(svgElement, layout, opacity = 1) {
     .text((node) => `${node.id} · 深度 ${node.depth} · 子树节点 ${node.subtreeSize}`);
 }
 
+// Keep hit targets alive in the native renderer while focus or layout is animating.
+let nativeTree = null;
 function drawWithoutD3(svgElement, layout, opacity = 1) {
-  const namespace = "http://www.w3.org/2000/svg";
-  const create = (tag) => document.createElementNS(namespace, tag);
+  const create = tag => document.createElementNS("http://www.w3.org/2000/svg", tag);
   const width = Math.max(svgElement.clientWidth, 320);
   const height = Math.max(svgElement.clientHeight, 440);
   svgElement.setAttribute("viewBox", `0 0 ${width} ${height}`);
-  svgElement.replaceChildren();
-  const viewport = create("g");
-  viewport.setAttribute("class", "viewport");
-  const inner = create("g");
-  inner.setAttribute("class", "tree-content");
-  inner.setAttribute("opacity", String(opacity));
-  viewport.appendChild(inner);
-  svgElement.appendChild(viewport);
+  if (!nativeTree) {
+    const viewport = create("g"), inner = create("g");
+    viewport.setAttribute("class", "viewport");
+    inner.setAttribute("class", "tree-content");
+    viewport.appendChild(inner);
+    svgElement.replaceChildren(viewport);
+    nativeTree = {inner, nodes: new Map(), edges: new Map()};
+    for (const edge of layout.links) {
+      const path = create("path");
+      nativeTree.edges.set(edge.target.id, path);
+      inner.appendChild(path);
+    }
+    for (const node of layout.nodes) {
+      const group = create("g");
+      const circle = create("circle"), label = create("text"), title = create("title");
+      circle.setAttribute("r", node.radius);
+      label.setAttribute("dy", node.radius + 17);
+      label.textContent = node.label;
+      title.textContent = `${node.id} · 深度 ${node.depth} · 子树节点 ${node.subtreeSize}`;
+      group.append(circle, label, title);
+      group.addEventListener("pointerdown", event => event.stopPropagation());
+      group.addEventListener("click", event => {
+        event.stopPropagation();
+        handleNodeSelection(svgElement, node);
+      });
+      nativeTree.nodes.set(node.id, group);
+      inner.appendChild(group);
+    }
+  }
+  nativeTree.inner.setAttribute("opacity", opacity);
   applyViewportTransform(svgElement);
   for (const edge of layout.links) {
-    const path = create("path");
+    const path = nativeTree.edges.get(edge.target.id);
     path.setAttribute("class", edgeClass(edge));
+    path.setAttribute("opacity", edgeOpacity(edge));
     path.setAttribute("d", `M${edge.source.x},${edge.source.y} L${edge.target.x},${edge.target.y}`);
-    inner.appendChild(path);
   }
   const selected = highlightedNodes();
   for (const node of layout.nodes) {
-    const group = create("g");
+    const group = nativeTree.nodes.get(node.id);
     group.setAttribute("class", nodeClass(node.id, selected));
-    group.setAttribute("transform", `translate(${node.x},${node.y})`);
-    const circle = create("circle");
-    circle.setAttribute("r", node.radius);
-    const label = create("text");
-    label.setAttribute("dy", node.radius + 17);
-    label.textContent = node.label;
-    const title = create("title");
-    title.textContent = `${node.id} · 深度 ${node.depth} · 子树节点 ${node.subtreeSize}`;
-    group.append(circle, label, title);
-    group.addEventListener("pointerdown", (event) => {
-      event.stopPropagation();
-    });
-    group.addEventListener("click", (event) => {
-      event.stopPropagation();
-      handleNodeSelection(svgElement, node);
-    });
-    inner.appendChild(group);
+    group.setAttribute("transform", nodeTransform(node));
+    group.setAttribute("opacity", node.viewOpacity ?? 1);
   }
 }
 
 function resetSession() {
+  nativeTree = null;
+  cancelAnimationFrame(focusFrame);
+  focusFrame = 0;
+  focusDisplay = createFocusDisplay();
+  draftPaths = [];
   clearComparison();
   pathHighlight = null;
   patternHighlight = null;
@@ -634,6 +731,8 @@ function runTask({ mode = state.mode, autoCompare = false, paths, patternOptions
     clearComparison();
     comparisonHighlight = buildComparisonHighlight(compare);
   }
+  clearInspection();
+  focusTask = nextAware.task;
   updateControls();
   elements["policy-task"].textContent = nextAware.task.mode;
   elements["policy-ordering"].textContent = nextAware.aware.policy.ordering;
@@ -694,6 +793,8 @@ elements["dataset-select"].addEventListener("change", () => {
 });
 elements["compare-count"].addEventListener("change", () => {
   const count = Number(elements["compare-count"].value);
+  clearInspection();
+  focusTask = null;
   state.compareRoots = Array.from({ length: count }, (_, i) => state.compareRoots[i] ?? null);
   comparisonHighlight = null;
   updateControls();
@@ -702,6 +803,8 @@ elements["compare-count"].addEventListener("change", () => {
 compareSelects.forEach((select, i) => {
   select.addEventListener("change", () => {
     comparisonHighlight = null;
+    clearInspection();
+    focusTask = null;
     state.compareRoots[i] = select.value || null;
     updateControls();
     redrawCanvas();
@@ -725,8 +828,28 @@ elements["reset-layout"].addEventListener("click", () => {
   runTask();
 });
 elements["reset-view"].addEventListener("click", () => {
+  clearInspection();
+  syncFocus();
   resetAllViewports();
   redrawCanvas();
+});
+for (const name of ["focus-zoom", "focus-dim", "focus-node"]) {
+  elements[name].addEventListener("change", () => {
+    pickingFocus = false;
+    syncFocus();
+    redrawCanvas();
+  });
+}
+// An explicit endpoint picker returns canvas clicks to the task.
+document.getElementById("path-rows").addEventListener("click", event => {
+  if (pickingFocus && event.target.closest("button[data-path-index]")) {
+    pickingFocus = false;
+    syncFocus();
+  }
+});
+elements["focus-pick"].addEventListener("click", () => {
+  pickingFocus = !pickingFocus;
+  syncFocus();
 });
 window.addEventListener("resize", () => {
   resetAllViewports();

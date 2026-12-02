@@ -5,6 +5,6 @@
   "type": "module",
   "scripts": {
     "dev": "node ./devServer.mjs",
-    "test": "node ./test/layout.test.mjs && node ./test/pathAnalysis.test.mjs && node ./test/patternAnalysis.test.mjs && node ./test/patternLayout.test.mjs"
+    "test": "node ./test/layout.test.mjs && node ./test/pathAnalysis.test.mjs && node ./test/patternAnalysis.test.mjs && node ./test/patternLayout.test.mjs && node ./test/focusGeometry.test.mjs && node ./test/focusTargets.test.mjs"
   }
 }
