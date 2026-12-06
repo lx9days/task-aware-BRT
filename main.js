@@ -1,16 +1,16 @@
 import { renderTreeLegend } from "./treeLegend.js?v=44ae00e4";
 import { createPatternControls, isPatternMode } from "./patternControls.js";
-import { createPathControls, isPathMode, previewPathPattern, showPathAnalysis } from "./pathControls.js?v=next-round-1";
-import { compareGroupColors } from "./comparisonDiff.js";
+import { createPathControls, isPathMode, previewPathPattern, showPathAnalysis } from "./pathControls.js?v=comparison-rules-3";
+import { compareGroupColors } from "./comparisonDiff.js?v=comparison-rules-3";
 import { datasets } from "./layout.js";
 import {
   createIncrementalLayoutSession,
   listNodes,
   taskModes,
   updateIncrementalLayoutSession
-} from "./taskAwareLayout.js?v=subtree-comparison-2";
+} from "./taskAwareLayout.js?v=comparison-rules-3";
 
-import { createFocusDisplay } from "./focusDisplay.js?v=soft-focus-2";
+import { createFocusDisplay } from "./focusDisplay.js?v=comparison-rules-3";
 import { updateFocusSurface } from "./focusSurface.js";
 import { resolveFocusTargets } from "./focusTargets.js?v=submitted-1";
 
@@ -57,6 +57,25 @@ function hideLayoutStages() {
   elements["aware-metrics"].hidden = false;
 }
 
+// Editing a task keeps the current drawing. Label its origin separately from
+// the pending task; none of the previous task's measurements describe a draft.
+function showDraft() {
+  hideLayoutStages();
+  const mode = taskModes[state.mode];
+  const previous = latestAware.task.mode;
+  const title = id => id === "compare" ? "子树比较" : taskModes[id].label;
+  const origin = previous === "overview" ? "标准 BRT" : "上次提交的「" + title(previous) + "」布局";
+  elements["aware-description"].textContent = "当前画布为" + origin + "，等待提交「" + title(state.mode) + "」。";
+  elements["aware-metrics"].hidden = true;
+  elements["policy-task"].textContent = state.mode;
+  elements["policy-ordering"].textContent = mode.ordering;
+  elements["policy-alignment"].textContent = mode.alignment;
+  elements["policy-objective"].textContent = mode.objective;
+  elements["policy-stop"].textContent = "等待提交";
+  elements["policy-actions"].textContent = "—";
+  elements["policy-region"].textContent = "—";
+}
+
 function focusOptions() {
   return { zoom: elements["focus-zoom"].checked, dim: elements["focus-dim"].checked };
 }
@@ -83,7 +102,7 @@ function syncFocus() {
 const pathControls = createPathControls({
   fillChoices: choices,
   onEdit(pairs) {
-    hideLayoutStages();
+    showDraft();
     pickingFocus = false;
     syncFocus();
     pathHighlight = state.mode === "pathPattern" ? previewPathPattern(session.index, pairs) : null;
@@ -99,6 +118,7 @@ const pathControls = createPathControls({
 const patternControls = createPatternControls({
   fillChoices: choices,
   onEdit() {
+    showDraft();
     pickingFocus = false;
     syncFocus();
     patternHighlight = null;
@@ -362,7 +382,7 @@ function updateControls() {
   const ready = selected.length === count && unique;
   let message = "已选 " + selected.length + " / " + count + " 棵，选齐后点击 Compare。";
   if (comparisonHighlight) {
-    message = "蓝色为共同部分，红色为差异。点下一组的第一个节点即可恢复原视图。";
+    message = "蓝色为共同部分，红色为差异。悬停可查看对应节点，点选下一组的第一个节点可恢复原视图。";
   } else if (!unique) {
     message = "每个位置请选择不同的节点。";
   } else if (ready) {
@@ -371,7 +391,7 @@ function updateControls() {
       : "已选好 " + count + " 棵子树，点击 Compare。";
   }
   elements["run-compare"].disabled = !ready;
-  elements["compare-hint"].textContent = count > 2 && !comparisonHighlight ? "以 A 建立结构对应。" + message : message;
+  elements["compare-hint"].textContent = count > 2 && !comparisonHighlight ? "以 A 为布局参照，蓝色为所有选区共有。" + message : message;
   if (mode === "compare" && !comparisonHighlight) {
     elements["selection-note"].textContent = selected.length
       ? "待比较：" + selected.join(" ↔ ") : "等待选择 " + count + " 个子树根。";
@@ -388,18 +408,44 @@ function highlightedNodes() {
   return new Set(state.compareRoots.filter(Boolean));
 }
 
-function buildComparisonHighlight(compare) {
+function buildComparisonHighlight(compare, before, report) {
   const { groups, rootIds } = compare;
   const roots = new Set();
   const nodeClasses = new Map();
   const edgeClasses = new Map();
   const descriptions = [];
+  const reasons = new Map();
   // Manual selections share a reference. Automatic detection returns independent pairs.
   const selections = rootIds ? [groups] : groups.map(group => [group]);
   for (const selection of selections) {
     const ids = [selection[0].rootA, ...selection.map(group => group.rootB)];
     ids.forEach(id => roots.add(id));
-    const { nodes, edges, summary } = compareGroupColors(session.index, selection);
+    const { nodes, edges, summary, groups: mapped } = compareGroupColors(session.index, selection);
+    if (!compare.overlap) {
+      for (const rootNode of session.index.subtreeNodes.get(ids[0])) {
+        const row = [rootNode, ...mapped.map(g => g.pairs.get(rootNode))];
+        const peers = row.filter(id => id != null);
+        if (peers.length < 2) continue;
+        let reason = "共同节点，接入边可对应";
+        if (peers.length < row.length) reason = "仅部分选区找到对应";
+        else if (nodes.get(rootNode) === "compare-different") {
+          const parent = session.index.parent.get(rootNode);
+          const sameAttachment = mapped.every(g => {
+            const peer = g.pairs.get(rootNode);
+            return rootNode === ids[0] ? peer === g.rootB
+              : peer !== g.rootB && g.pairs.get(parent) === session.index.parent.get(peer);
+          });
+          reason = sameAttachment ? "缺少所有选区都能追到叶子的共同分支" : "分支可对应，接入位置不同";
+        }
+        else if (rootNode === ids[0]) reason = "所选根互相对应";
+        for (const id of peers) reasons.set(id, reason + " · " + peers.join(" ↔ "));
+      }
+    }
+    for (const [id, color] of nodes) {
+      if (compare.overlap) reasons.set(id, color === "compare-different"
+        ? "重叠选区中至少有一侧判为差异" : "所选子树共有");
+      else if (!reasons.has(id)) reasons.set(id, "在本次比较中未找到对应节点");
+    }
     for (const [id, color] of nodes) nodeClasses.set(id, color);
     for (const [id, color] of edges) edgeClasses.set(id, color);
     const basis = { role: "角色及父子边", structure: "拓扑结构", mixed: "角色或拓扑对应" }[summary.basis];
@@ -407,7 +453,24 @@ function buildComparisonHighlight(compare) {
     const counts = ids.map(id => id + " " + summary.differentByRoot.get(id)).join(" / ");
     descriptions.push(ids.join(" ↔ ") + "（" + scope + "按" + basis + "着色，差异节点：" + counts + "）");
   }
-  return { roots, nodeClasses, edgeClasses, description: descriptions.join("；") };
+  if (compare.rootIds) {
+    const aligned = report.beforePlacement ?? session.target;
+    for (const id of report.changedIds) {
+      const stages = [];
+      const addShift = (stage, dx) => {
+        if (Math.abs(dx) <= session.config.numericTolerance) return;
+        const length = Math.abs(dx) < 0.1 ? "不足 0.1" : Number(Math.abs(dx).toFixed(1));
+        stages.push(`${stage}向${dx < 0 ? "左" : "右"}移 ${length} 个布局单位`);
+      };
+      addShift("内部调整时", aligned.get(id).x - before.get(id).x);
+      addShift("摆放选区时", session.target.get(id).x - aligned.get(id).x);
+      if (stages.length) {
+        const color = reasons.get(id);
+        reasons.set(id, (color ? color + "\n" : "") + "本轮结果 · " + stages.join("，"));
+      }
+    }
+  }
+  return { roots, nodeClasses, edgeClasses, reasons, description: descriptions.join("；") };
 }
 
 function nodeClass(id, selected) {
@@ -544,7 +607,11 @@ function describeActions(actions) {
     return "无接受动作";
   }
   return actions.map((action) => {
-    if (action.family === "comparisonPlacement") return "调整比较根及周围分支的位置";
+    if (action.family === "comparisonPlacement") {
+      if (!action.limitedSlide) return "拉近比较根，同时计入选区内外节点的位移";
+      const {fraction, obstruction} = action.limitedSlide;
+      return `为使 ${obstruction.source} → ${obstruction.target} 避开 ${obstruction.node}，采用候选位移的 ${Math.round(100 * fraction)}%`;
+    }
     if (action.family === "jointComparisonContours") return "在可用空间内对齐共同分支";
     if (action.family === "pathSideFit") return action.matched
       ? `对齐同一步的侧枝 ${action.root}` : `缩短 ${action.parentId} → ${action.root} 的侧枝接入线`;
@@ -561,8 +628,22 @@ function describeActions(actions) {
     if (action.type === "swap") {
       return `${action.parentId}:swap(${action.leftId},${action.rightId})`;
     }
-    return `${action.parentId}:insert(${action.childId}→${action.toIndex})`;
+    if (action.type === "insert") return `将 ${action.childId} 移至 ${action.parentId} 下第 ${action.toIndex + 1} 位`;
+    if (action.type === "reorder") return `调整 ${action.parentId} 下的分支顺序`;
+    if (action.type === "repack") return `重新计算 ${action.parentId} 下各分支的间距`;
+    return action.type;
   }).join(" · ");
+}
+
+function describeResult(mode, report, stage) {
+  if (stage === "standard") return "标准 BRT 坐标，颜色表示本轮任务结果。";
+  if (stage === "previous") return "协同调整前的坐标，颜色表示本轮任务结果。";
+  if (stage === "fixed") return "共同分支已完成内部调整，比较根仍在摆放前的位置。";
+  const placement = report.placement;
+  if (!placement) return `${taskModes[mode].label} · ${report.acceptedActions.length} 个接受动作`;
+  const distance = placement.rootIds.length === 2 ? "两根间距" : "所选根的平均两两间距";
+  const outside = placement.movedOutsideSelection.length;
+  return `摆放阶段 · ${distance}从 ${Math.round(placement.meanDistanceBefore)} 缩至 ${Math.round(placement.meanDistanceAfter)} 个布局单位，选区外 ${outside} 个节点移动。`;
 }
 
 function describeRegion(report) {
@@ -592,6 +673,7 @@ function handleNodeSelection(svgElement, node) {
   const slot = state.compareRoots.indexOf(null);
   comparisonHighlight = null;
   state.compareRoots[slot] = node.id;
+  showDraft();
   updateControls();
   redrawCanvas();
 }
@@ -607,6 +689,12 @@ function ensureViewport(svgElement, layout) {
 function nodeTransform(node) {
   const position = `translate(${node.x},${node.y})`;
   return node.viewScale && node.viewScale !== 1 ? position + ` scale(${node.viewScale})` : position;
+}
+
+function nodeTitle(node) {
+  const base = `${node.id} · 深度 ${node.depth} · 子树节点 ${node.subtreeSize}`;
+  const reason = comparisonHighlight?.reasons.get(node.id);
+  return reason ? base + "\n" + reason : base;
 }
 
 function edgeOpacity(edge) {
@@ -663,7 +751,7 @@ function draw(svgElement, layout, opacity = 1) {
   nodes.selectAll("text").data((node) => [node]).join("text")
     .attr("dy", (node) => node.radius + 17).text((node) => node.label);
   nodes.selectAll("title").data((node) => [node]).join("title")
-    .text((node) => `${node.id} · 深度 ${node.depth} · 子树节点 ${node.subtreeSize}`);
+    .text(nodeTitle);
 }
 
 // Keep hit targets alive in the native renderer while focus or layout is animating.
@@ -691,7 +779,6 @@ function drawWithoutD3(svgElement, layout, opacity = 1) {
       circle.setAttribute("r", node.radius);
       label.setAttribute("dy", node.radius + 17);
       label.textContent = node.label;
-      title.textContent = `${node.id} · 深度 ${node.depth} · 子树节点 ${node.subtreeSize}`;
       group.append(circle, label, title);
       group.addEventListener("pointerdown", event => event.stopPropagation());
       group.addEventListener("click", event => {
@@ -713,6 +800,9 @@ function drawWithoutD3(svgElement, layout, opacity = 1) {
   const selected = highlightedNodes();
   for (const node of layout.nodes) {
     const group = nativeTree.nodes.get(node.id);
+    const title = group.querySelector("title");
+    const label = nodeTitle(node);
+    if (title.textContent !== label) title.textContent = label;
     group.setAttribute("class", nodeClass(node.id, selected));
     group.setAttribute("transform", nodeTransform(node));
     group.setAttribute("opacity", node.viewOpacity ?? 1);
@@ -780,7 +870,7 @@ function runTask({ mode = state.mode, autoCompare = false, paths, patternOptions
   const nested = compare?.overlap;
   if (compare?.groups.length) {
     clearComparison();
-    comparisonHighlight = buildComparisonHighlight(compare);
+    comparisonHighlight = buildComparisonHighlight(compare, before, report);
   }
   clearInspection();
   // Only a submitted task may replace the automatic focus; input rows are drafts.
@@ -807,14 +897,12 @@ function runTask({ mode = state.mode, autoCompare = false, paths, patternOptions
     ? (nested ? "子树重叠，只比较结构；重叠处优先显示差异。" : autoCompare ? "全树近似检测："
       : compare?.sharedEdges === false ? "根下没有共同边可对齐，本轮比较选区位置和结构差异。" : "") + comparisonHighlight.description
     : nextAware.aware.report.summary;
-  const placement = report.placement;
-  if (placement && placement.spanBefore > 0) {
-    const span = placement.rootIds.length === 2 ? "两个根的水平间距" : "最左、最右所选根的水平间距";
-    elements["aware-description"].textContent = `本次结果 · ${span}从 ${Math.round(placement.spanBefore)} 变为 ${Math.round(placement.spanAfter)}（布局单位）`;
-  } else {
-    elements["aware-description"].textContent = `${taskModes[task.mode].label} · ${report.acceptedActions.length} 个接受动作`;
-  }
+  elements["aware-description"].textContent = describeResult(mode, report, "final");
   elements["aware-metrics"].textContent = lossText(nextAware.aware.metrics);
+  if (state.mode !== mode) {
+    showDraft();
+    updateControls();
+  }
 
   startAnimation(nextAware, currentFrame);
 }
@@ -837,6 +925,7 @@ for (const mode of Object.values(taskModes)) {
       runTask();
     } else {
       updateControls();
+      if (changed) showDraft();
       if (changed && isPatternMode(mode.id)) elements["selection-note"].textContent = "选择条件后点击运行。";
       if (changed && isPathMode(mode.id)) elements["selection-note"].textContent = "请选择路径端点，或填入示例。";
       redrawCanvas();
@@ -857,7 +946,8 @@ elements["dataset-select"].addEventListener("change", () => {
   runTask({ mode: "overview" });
 });
 elements["compare-count"].addEventListener("change", () => {
-  hideLayoutStages();
+  clearTaskFocus();
+  showDraft();
   const count = Number(elements["compare-count"].value);
   pickingFocus = false;
   state.compareRoots = Array.from({ length: count }, (_, i) => state.compareRoots[i] ?? null);
@@ -874,6 +964,7 @@ compareSelects.forEach((select, i) => {
     comparisonHighlight = null;
     pickingFocus = false;
     state.compareRoots[i] = id;
+    showDraft();
     updateControls();
     redrawCanvas();
   });
@@ -888,6 +979,7 @@ document.getElementById("detect-similar").addEventListener("click", () => {
 document.getElementById("clear-compare").addEventListener("click", () => {
   clearTaskFocus();
   clearComparison();
+  showDraft();
   updateControls();
   redrawCanvas();
 });
@@ -910,7 +1002,9 @@ elements["layout-stage"].addEventListener("change", () => {
     animation = null;
     session.display = copyPointMap(session.target);
   }
-  elements["aware-metrics"].hidden = elements["layout-stage"].value !== "final";
+  const stage = elements["layout-stage"].value;
+  elements["aware-metrics"].hidden = stage !== "final";
+  elements["aware-description"].textContent = describeResult(latestAware.task.mode, latestAware.aware.report, stage);
   redrawCanvas();
 });
 for (const name of ["focus-zoom", "focus-dim", "focus-node"]) {

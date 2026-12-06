@@ -1,5 +1,5 @@
 import { getShapeCatalog } from "./patternAnalysis.js?v=f38333b6";
-import { prepareLayoutGroups } from "./comparisonDiff.js";
+import { prepareLayoutGroups } from "./comparisonDiff.js?v=comparison-rules-3";
 import { maximumWeightAssignment } from "./structureMatching.js";
 
 // Walk upwards to the LCA, keeping the requested start-to-end direction.

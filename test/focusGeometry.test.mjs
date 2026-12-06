@@ -56,4 +56,18 @@ for (const how of [new Set(["a1"]), focus, new Set(byId.keys())]) {
   }
 }
 assert.deepEqual(layout, original);
+// Magnifying B at the full requested gain used to cover the oblique A→C
+// edge. Keep some magnification, with enough room for the visible circle.
+{
+  const r = node("R", 10, -100), a = node("A", 0, 0), b = node("B", 85, 0);
+  const c = node("C", 350, 100), d = node("D", 550, 200);
+  const tree = {nodes: [r, a, b, c, d],
+    links: [[r, a], [r, b], [a, c], [c, d]].map(([source, target]) => ({source, target}))};
+  const p = buildFocusProjection(tree, ["B"], [], {zoom: true, dim: true});
+  const start = p.get("A"), end = p.get("C"), center = p.get("B");
+  const dx = end.x - start.x, dy = end.y - start.y;
+  const distance = Math.abs(dx * (start.y - center.y) - dy * (start.x - center.x)) / Math.hypot(dx, dy);
+  assert.ok(center.scale > 1.1);
+  assert.ok(distance >= (b.radius + 2) * center.scale - 1e-5);
+}
 console.log("Focus projection tests passed.");

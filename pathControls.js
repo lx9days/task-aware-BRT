@@ -1,4 +1,4 @@
-import { pathRouteMembership } from "./pathAnalysis.js?v=684012ce";
+import { pathRouteMembership } from "./pathAnalysis.js?v=comparison-rules-3";
 
 // Path selection is a draft until the user explicitly runs the task.
 export function isPathMode(mode) {

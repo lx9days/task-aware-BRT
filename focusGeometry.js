@@ -1,3 +1,5 @@
+import { pointSegmentDistance } from "./edgeGeometry.js";
+
 // These factors are display settings. Positions used by the BRT solver never change.
 const maxFocusScale = 1.65;
 const minBackgroundScale = 0.70;
@@ -53,6 +55,61 @@ function coordinateMap(axis, focusScale) {
     const covered = axis.coveredAt.get(coordinate);
     return offset + covered * focusScale + (coordinate - axis.min - covered) * backgroundScale;
   };
+}
+
+// The lens can enlarge a selected glyph near an unrelated shallow edge.
+// Only rows inside an edge's vertical range can contain an obstruction.
+function fitZoomToEdges(nodes, links, proposed) {
+  if (!links.length) return proposed;
+  const rows = new Map();
+  for (const n of nodes) {
+    if (!rows.has(n.y)) rows.set(n.y, []);
+    rows.get(n.y).push(n);
+  }
+  const bands = [...rows.values()].map(row => ({
+    row, reach: Math.max(...row.map(n => ((n.radius ?? 18) + 2) * Math.max(1, proposed.get(n.id).scale)))
+  }));
+  function fits(view) {
+    for (const { source, target } of links) {
+      const a = view.get(source.id), b = view.get(target.id);
+      const top = Math.min(a.y, b.y), bottom = Math.max(a.y, b.y);
+      const left = Math.min(a.x, b.x), right = Math.max(a.x, b.x);
+      for (const {row, reach} of bands) {
+        const y = view.get(row[0].id).y;
+        if (y + reach < top || y - reach > bottom) continue;
+        for (const n of row) {
+          if (n.id === source.id || n.id === target.id) continue;
+          const q = view.get(n.id);
+          const radius = (n.radius ?? 18) + 2;
+          const r = radius * q.scale;
+          if (q.x + r < left || q.x - r > right || y + r < top || y - r > bottom) continue;
+          const distance = pointSegmentDistance(q, a, b) / q.scale;
+          if (distance + 1e-6 < radius && distance + 1e-6 < pointSegmentDistance(n, source, target)) return false;
+        }
+      }
+    }
+    return true;
+  }
+  if (fits(proposed)) return proposed;
+
+  // Reduce all lens offsets by the same fraction. This retains a common
+  // magnification for the foci and preserves the requested opacity.
+  function blend(fraction) {
+    return new Map(nodes.map(n => {
+      const p = proposed.get(n.id);
+      return [n.id, {x: n.x + fraction * (p.x - n.x), y: n.y + fraction * (p.y - n.y),
+        scale: 1 + fraction * (p.scale - 1), opacity: p.opacity}];
+    }));
+  }
+  let lo = 0, hi = 1, best = blend(0);
+  for (let i = 0; i < 8; i++) {
+    const mid = (lo + hi) / 2, trial = blend(mid);
+    if (fits(trial)) {
+      lo = mid;
+      best = trial;
+    } else hi = mid;
+  }
+  return best;
 }
 
 // Nearby siblings stay more legible than distant branches. Distances depend
@@ -112,5 +169,5 @@ export function buildFocusProjection(layout, focusIds, contextIds, { zoom = fals
     }
     result.set(node.id, { x: mapX(node.x), y: mapY(node.y), scale, opacity });
   }
-  return result;
+  return zoom && active ? fitZoomToEdges(nodes, links, result) : result;
 }

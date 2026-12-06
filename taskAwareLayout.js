@@ -1,11 +1,12 @@
+import { pointSegmentDistance } from "./edgeGeometry.js";
 import { comparisonForks, forkPlacements, placementMotion, rootDistances, slideSelectedRoots } from "./comparisonPlacement.js";
 import { sideAttachmentGoals, attachmentSlot, shiftInsideSlot } from "./pathSideSlots.js";
 import { comparisonSlots, comparisonWalls, slotIntrusion } from "./comparisonSlots.js";
 import { fitContourToSlot } from "./contourPacking.js";
 import { buildLayout, datasets } from "./layout.js";
 import { analyzePatternSearch, analyzePatternOutliers, discoverPatternExamples, validatePatternSearchOptions } from "./patternAnalysis.js?v=f38333b6";
-import { analyzePaths } from "./pathAnalysis.js?v=684012ce";
-import { prepareLayoutGroups } from "./comparisonDiff.js";
+import { analyzePaths } from "./pathAnalysis.js?v=comparison-rules-3";
+import { prepareLayoutGroups } from "./comparisonDiff.js?v=comparison-rules-3";
 import { createStructureMatcher } from "./structureMatching.js";
 
 export const taskModes = {
@@ -408,7 +409,9 @@ function resolveTask(index, rawTask, config) {
     const [rootA, rootB] = rootIds;
     const overlap = !auto && rootIds.some((a, i) =>
       rootIds.slice(i + 1).some(b => isAncestor(index, a, b) || isAncestor(index, b, a)));
-    const groups = auto ? detected : prepareLayoutGroups(index,
+    // Detection ranks pairs by similarity; color and place each returned
+    // pair using the same supported correspondences as a manual comparison.
+    const groups = auto ? detected.flatMap(group => prepareLayoutGroups(index, [group])) : prepareLayoutGroups(index,
       rootIds.slice(1).map(id => index.structureMatcher.match(rootA, id)));
     const paths = groups.flatMap(({rootA, rootB}) => {
       const ancestor = lca(index, rootA, rootB);
@@ -419,7 +422,7 @@ function resolveTask(index, rawTask, config) {
     const matches = groups.flatMap(group => group.layoutMatches ?? group.matches);
     const sharedEdges = matches.some(match => match.relativeDepth > 0);
     const placeSubtrees = !auto && !overlap && rawTask.placeSubtrees !== false;
-    const valid = !overlap && (auto || sharedEdges || placeSubtrees);
+    const valid = !overlap && (sharedEdges || placeSubtrees);
     let summary = groups.map(group => group.rootA + " ↔ " + group.rootB +
       " (" + Math.round(group.similarity * 100) + "% 拓扑相似度)").join("，");
     if (overlap) summary += "：选区包含重叠节点，仅比较结构。";
@@ -912,41 +915,10 @@ function segmentsIntersect(first, second) {
   return false;
 }
 
-function pointInRect(px, py, rect) {
-  return (
-    px >= rect.left - 1e-6 &&
-    px <= rect.right + 1e-6 &&
-    py >= rect.top - 1e-6 &&
-    py <= rect.bottom + 1e-6
-  );
-}
-
-function segmentIntersectsRect(segment, rect) {
-  if (pointInRect(segment.x1, segment.y1, rect) || pointInRect(segment.x2, segment.y2, rect)) {
-    return true;
-  }
-  const edges = [
-    { x1: rect.left, y1: rect.top, x2: rect.right, y2: rect.top },
-    { x1: rect.right, y1: rect.top, x2: rect.right, y2: rect.bottom },
-    { x1: rect.right, y1: rect.bottom, x2: rect.left, y2: rect.bottom },
-    { x1: rect.left, y1: rect.bottom, x2: rect.left, y2: rect.top }
-  ];
-  return edges.some((edge) => segmentsIntersect(segment, edge));
-}
-
-function getEdgeSegment(index, positions, parentId, childId) {
-  const parentNode = getNode(index, parentId);
-  const childNode = getNode(index, childId);
-  const parentPoint = positions.get(parentId);
-  const childPoint = positions.get(childId);
-  return {
-    source: parentId,
-    target: childId,
-    x1: parentPoint.x,
-    y1: parentPoint.y + parentNode.height / 2,
-    x2: childPoint.x,
-    y2: childPoint.y - childNode.height / 2
-  };
+// The SVG draws straight center-to-center links, including at shallow angles.
+function getEdgeSegment(positions, parentId, childId) {
+  const parent = positions.get(parentId), child = positions.get(childId);
+  return { source: parentId, target: childId, x1: parent.x, y1: parent.y, x2: child.x, y2: child.y };
 }
 
 function satisfiesPrecedence(order, precedence) {
@@ -957,7 +929,7 @@ function satisfiesPrecedence(order, precedence) {
   return precedence.every(([before, after]) => (rank.get(before) ?? -1) < (rank.get(after) ?? -1));
 }
 
-function checkHardConstraints(index, positions, policy, region, config) {
+function checkHardConstraints(index, positions, policy, region, config, edgeSafety = null) {
   if (region.referencePositions) {
     for (const id of [...region.fixedBoundaryNodes, ...region.blockRoots]) {
       const before = region.referencePositions.get(id);
@@ -1020,7 +992,7 @@ function checkHardConstraints(index, positions, policy, region, config) {
   for (const nodeId of index.preorder) {
     const node = getNode(index, nodeId);
     node.children.forEach((childId) => {
-      edges.push(getEdgeSegment(index, positions, nodeId, childId));
+      edges.push(getEdgeSegment(positions, nodeId, childId));
     });
   }
   const edgeLayers = new Map();
@@ -1048,25 +1020,28 @@ function checkHardConstraints(index, positions, policy, region, config) {
     }
   }
 
-  const rectangles = index.preorder.map((id) => {
-    const node = getNode(index, id);
-    const point = positions.get(id);
-    return { id, left: point.x - node.width / 2, right: point.x + node.width / 2,
-      top: point.y - node.height / 2, bottom: point.y + node.height / 2 };
-  });
+  const circles = index.preorder.map(id => ({
+    id, point: positions.get(id), radius: getNode(index, id).radius + (edgeSafety?.padding ?? 0)
+  }));
   for (const edge of edges) {
-    for (const rect of rectangles) {
-      const nodeId = rect.id;
-      if (nodeId === edge.source || nodeId === edge.target) {
-        continue;
+    const left = Math.min(edge.x1, edge.x2), right = Math.max(edge.x1, edge.x2);
+    const top = Math.min(edge.y1, edge.y2), bottom = Math.max(edge.y1, edge.y2);
+    const start = positions.get(edge.source), end = positions.get(edge.target);
+    for (const { id, point, radius } of circles) {
+      if (id === edge.source || id === edge.target) continue;
+      if (point.x + radius < left || point.x - radius > right ||
+          point.y + radius < top || point.y - radius > bottom) continue;
+      const distance = pointSegmentDistance(point, start, end);
+      if (distance + config.numericTolerance >= radius) continue;
+      // An input BRT may already graze this disk. Reject new or deeper
+      // intrusions for this particular edge/node pair, not unrelated moves.
+      const original = edgeSafety?.reference ?? region.referencePositions;
+      if (original) {
+        const previousDistance = pointSegmentDistance(original.get(id), original.get(edge.source), original.get(edge.target));
+        if (distance + config.numericTolerance >= previousDistance) continue;
       }
-      if (rect.bottom < Math.min(edge.y1, edge.y2) ||
-          rect.top > Math.max(edge.y1, edge.y2) ||
-          rect.right < Math.min(edge.x1, edge.x2) ||
-          rect.left > Math.max(edge.x1, edge.x2)) continue;
-      if (segmentIntersectsRect(edge, rect)) {
-        return { ok: false, reason: `edge-node:${edge.target}:${nodeId}` };
-      }
+      return { ok: false, reason: `edge-node:${edge.target}:${id}`,
+        obstruction: { source: edge.source, target: edge.target, node: id } };
     }
   }
 
@@ -1154,12 +1129,12 @@ function evaluateTerm(index, positions, policy, term, context) {
 
   if (term.family === "ambiguity") {
     const { parentId, childId, siblings } = term.payload;
-    const base = getEdgeSegment(index, positions, parentId, childId);
+    const base = getEdgeSegment(positions, parentId, childId);
     const baseVector = { x: base.x2 - base.x1, y: base.y2 - base.y1 };
     const thetaMin = (context.config.thetaMinDegrees * Math.PI) / 180;
     let worst = 0;
     siblings.forEach((siblingId) => {
-      const candidate = getEdgeSegment(index, positions, parentId, siblingId);
+      const candidate = getEdgeSegment(positions, parentId, siblingId);
       const vector = { x: candidate.x2 - candidate.x1, y: candidate.y2 - candidate.y1 };
       const angle = vectorAngle(baseVector, vector);
       worst = Math.max(worst, Math.max(0, 1 - angle / thetaMin));
@@ -2014,7 +1989,7 @@ function optimizeComparisonPlacement(problem, region) {
   // No-op has zero gain and zero motion. Compare all alternatives against
   // the same frame rather than accepting whichever ancestor is visited first.
   let best = null;
-  function consider(points, orders, proposed) {
+  function tryPlacement(points, orders, proposed, limitedSlide = null) {
     if (!open()) return;
     result.evaluatedCount++;
     const after = rootDistances(points, roots);
@@ -2041,12 +2016,37 @@ function optimizeComparisonPlacement(problem, region) {
       policy = applyAction(index, policy, {type: "joint", changes: edits});
     }
     const local = { ...problem, region: { ...proposed, referencePositions: problem.prevPositions } };
-    if (!checkHardConstraints(index, points, policy, local.region, config).ok) return;
+    // Keep extra ink clearance when sliding already-aligned blocks. An
+    // existing near miss from the internal pass may stay at its distance.
+    const feasible = checkHardConstraints(index, points, policy, local.region, config,
+      { reference: anchored, padding: 3 });
+    if (!feasible.ok) return feasible.obstruction;
     const original = evaluate(index, anchored, anchoredPolicy, local), loss = evaluate(index, points, policy, local);
     if (compareShapeCost(loss) > compareShapeCost(original) + config.numericTolerance) return;
     const parentIds = [...orders.keys()];
     best = { points, policy, after, motion, score, proposed,
-      action: { type: "joint", family: "comparisonPlacement", parentId: parentIds[0], parentIds, changes } };
+      action: { type: "joint", family: "comparisonPlacement", parentId: parentIds[0], parentIds, changes, limitedSlide } };
+  }
+
+  function consider(points, orders, proposed) {
+    let obstruction = tryPlacement(points, orders, proposed);
+    if (!obstruction) return;
+    // A shorter slide can still save space before a long edge reaches a
+    // neighboring circle. Interpolate whole blocks only for unchanged order;
+    // interpolating a permutation would move siblings across one another.
+    for (const [id, order] of orders) {
+      if (!sameOrder(order, anchoredPolicy.order.get(id))) return;
+    }
+    for (let eighths = 7; eighths > 0 && open(); eighths--) {
+      const fraction = eighths / 8;
+      const partial = new Map(anchored);
+      for (const [id, target] of points) {
+        const start = anchored.get(id);
+        if (target.x !== start.x) partial.set(id, { x: start.x + (target.x - start.x) * fraction, y: start.y });
+      }
+      obstruction = tryPlacement(partial, orders, proposed, { fraction, obstruction });
+      if (!obstruction) break;
+    }
   }
 
   // Try the selected roots themselves together, before allowing any surrounding

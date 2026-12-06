@@ -1,4 +1,4 @@
-import { backgroundDistances, buildFocusProjection } from "./focusGeometry.js?v=soft-focus-2";
+import { backgroundDistances, buildFocusProjection } from "./focusGeometry.js?v=comparison-rules-3";
 
 const neutral = { dx: 0, dy: 0, scale: 1, opacity: 1, glaze: 0 };
 const sameIds = (left, right) => left.size === right.size && [...left].every(id => right.has(id));

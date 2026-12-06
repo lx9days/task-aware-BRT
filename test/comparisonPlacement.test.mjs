@@ -133,6 +133,42 @@ for (const [dataset, roots] of [["mediumIrregular", ["MA1", "MB1"]], ["fiveCompa
   assert.ok(rootSpan(full.session.target, roots) <= localSpan + tolerance);
 }
 
+// A line drawn between the two SVG circle centers must clear a third circle.
+// These probes are at different ends of long, shallow edges on the two trees.
+function edgeClearance(session, points, parent, child, third) {
+  const start = points.get(parent), end = points.get(child), node = points.get(third);
+  const dx = end.x - start.x, dy = end.y - start.y;
+  const fraction = ((node.x - start.x) * dx + (node.y - start.y) * dy) / (dx * dx + dy * dy);
+  const t = Math.max(0, Math.min(1, fraction));
+  return Math.hypot(node.x - start.x - t * dx, node.y - start.y - t * dy) -
+    session.index.nodeMap.get(third).radius;
+}
+for (const [dataset, roots, parent, child, third] of [
+  ["pathRelationCase", ["K", "U2"], "K", "Q", "SS1"],
+  ["largeIrregular", ["AR243", "SD201", "RF176", "MC135"], "RA187", "RF177", "RF176"]
+]) {
+  for (const fitContours of [false, true]) {
+    const { session, report } = run(dataset, roots, { fitContours });
+    assert.ok(edgeClearance(session, session.target, parent, child, third) >= -tolerance,
+      dataset + ": rendered edge " + parent + " → " + child + " hits " + third);
+    assert.ok(report.placement.meanDistanceAfter < report.placement.meanDistanceBefore);
+    if (dataset === "pathRelationCase" && fitContours) {
+      // Merely dropping the obstructed full slide only saves 29 units here.
+      assert.ok(report.placement.spanBefore - report.placement.spanAfter > 2 * session.config.minGap);
+      const limited = report.acceptedActions.find(action => action.limitedSlide)?.limitedSlide;
+      if (limited) {
+        assert.ok(limited.fraction > 0 && limited.fraction < 1);
+        assert.deepEqual(limited.obstruction, { source: "K", target: "Q", node: "SS1" });
+      }
+    }
+    if (dataset === "largeIrregular") {
+      const initial = edgeClearance(session, session.initial, "RA187", "RF146", "RF148");
+      assert.ok(initial < 0, "the original drawing already contains this separate occlusion");
+      assert.ok(edgeClearance(session, session.target, "RA187", "RF146", "RF148") >= initial - tolerance);
+    }
+  }
+}
+
 // Explicit anchored-only operation continues to stop on an already aligned pair.
 const pair = ["A1-F", "B1-F"];
 const old = run("fiveComparisons", pair, { placeSubtrees: false });
