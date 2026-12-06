@@ -1,3 +1,4 @@
+import { comparisonForks, forkPlacements, rootDistances } from "./comparisonPlacement.js";
 import { sideAttachmentGoals, attachmentSlot, shiftInsideSlot } from "./pathSideSlots.js";
 import { comparisonSlots, comparisonWalls, slotIntrusion } from "./comparisonSlots.js";
 import { fitContourToSlot } from "./contourPacking.js";
@@ -18,9 +19,9 @@ export const taskModes = {
   compare: {
     id: "compare",
     label: "Compare",
-    ordering: "在选中子树内部调整对应分支的兄弟顺序",
-    alignment: "固定所选根，调整共同骨架的相对位置",
-    objective: "仅接受改善共同结构对齐且降低总损失的移动"
+    ordering: "调整共同分支的顺序，手动比较时也可重新排列周围分支",
+    alignment: "对齐共同骨架，并为选中的子树寻找合适的位置",
+    objective: "兼顾共同结构的对齐、比较距离和分支间距"
   },
   patternSearch: {
     id: "patternSearch", label: "寻找重复与相似子树",
@@ -416,22 +417,25 @@ function resolveTask(index, rawTask, config) {
     const pivot = rootIds.reduce((ancestor, id) => lca(index, ancestor, id));
     const branches = rootIds.map(id => pathBetweenAncestorAndNode(index, pivot, id)[1]);
     const matches = groups.flatMap(group => group.layoutMatches ?? group.matches);
-    const valid = !overlap && (auto || matches.some(match => match.relativeDepth > 0));
+    const sharedEdges = matches.some(match => match.relativeDepth > 0);
+    const placeSubtrees = !auto && !overlap && rawTask.placeSubtrees !== false;
+    const valid = !overlap && (auto || sharedEdges || placeSubtrees);
     let summary = groups.map(group => group.rootA + " ↔ " + group.rootB +
       " (" + Math.round(group.similarity * 100) + "% 拓扑相似度)").join("，");
     if (overlap) summary += "：选区包含重叠节点，仅比较结构。";
+    else if (placeSubtrees && !sharedEdges) summary += "：根下没有可对齐的共同边，仅调整选区位置。";
     else if (!valid) summary += "：根下没有可对齐的共同边，仅比较结构。";
     else summary += auto ? "：全树近似检测。" : "：比较共同结构。";
     return {
       mode, kind: "Compare", valid,
       stopReason: valid ? undefined : "missing-correspondence",
       compare: {
-        rootIds: auto ? null : [...rootIds], rootA, rootB, overlap,
+        rootIds: auto ? null : [...rootIds], rootA, rootB, overlap, placeSubtrees, sharedEdges,
         lcaId: pivot, branchAId: branches[0], branchBId: branches[1],
         groups, paths, matches
       },
       focus: {
-        seeds: [...new Set(matches.flatMap(match => [match.a, match.b]))],
+        seeds: [...new Set([...rootIds, ...matches.flatMap(match => [match.a, match.b])])],
         source: "selection", revision: 0
       },
       summary
@@ -583,7 +587,7 @@ function buildRegion(index, task, config) {
     fixedBoundaryNodes,
     blockRoots,
     focusDistance,
-    stopReason: blockRoots.length ? null : (task.stopReason || "empty-region")
+    stopReason: blockRoots.length || task.compare?.placeSubtrees ? null : (task.stopReason || "empty-region")
   };
 }
 
@@ -1942,6 +1946,130 @@ function optimizeWithComparisonSlots(problem, region) {
   return result;
 }
 
+// The shape pass is a feasible candidate. The placement pass translates whole
+// arms at their attachment forks, preserving every selected tree's internal
+// topology and root-relative correspondence. Neighboring context may move.
+function placementRegion(index, region, parentId, selected, policy, config) {
+  const order = policy.order.get(parentId);
+  const first = order.findIndex(id => selected.has(id)), last = order.findLastIndex(id => selected.has(id));
+  const arms = order.slice(first, last + 1);
+  const movableNodes = new Set(region.movableNodes);
+  for (const root of arms) {
+    const closure = index.subtreeNodes.get(root);
+    if (closure.length > config.maxMovableNodes) return null;
+    closure.forEach(id => movableNodes.add(id));
+    if (movableNodes.size > config.maxMovableNodes) return null;
+  }
+  const editableParents = new Set([...region.editableParents, parentId]);
+  if (editableParents.size > config.maxEditableParents) return null;
+  // Those arms are mobile now, including former anchors. A sibling outside
+  // the active slice never consumes the movement allowance. The attachment
+  // parent is fixed by the surrounding boundary unless a wider fork moves it.
+  const blockRoots = region.blockRoots.filter(root => !arms.some(arm => isAncestor(index, arm, root)));
+  return { ...region, movableNodes, editableParents, blockRoots,
+    fixedBoundaryNodes: new Set(index.preorder.filter(id => !movableNodes.has(id))) };
+}
+
+// For selections below different forks, the target-bearing arm can also move
+// inside its own local gap toward the other selections (including below an
+// ancestor too large to admit as a movable block).
+function* approachOtherRoots(index, positions, policy, parentId, selected, roots, config) {
+  const [arm, group] = selected.entries().next().value;
+  const order = getPolicyChildren(index, policy, parentId);
+  const others = roots.filter(id => !group.includes(id));
+  if (!others.length) return;
+  const center = ids => ids.reduce((sum, id) => sum + positions.get(id).x, 0) / ids.length;
+  let desired = center(others) - center(group);
+  const dx = positions.get(parentId).x - positions.get(arm).x;
+  if (arm === order[0]) desired = Math.min(desired, dx);
+  if (arm === order.at(-1)) desired = Math.max(desired, dx);
+  const slot = attachmentSlot(index, positions, arm, config.minGap + getNode(index, parentId).width / 2);
+  const trial = shiftInsideSlot(index, positions, arm, slot, desired);
+  if (trial && Math.abs(trial.shift) > config.numericTolerance) yield { points: trial.moved, order };
+}
+
+function optimizeComparisonPlacement(problem, region) {
+  const { index, task, config } = problem;
+  if (!task.compare.placeSubtrees || config.maxScans <= 0 || config.maxCandidatesPerScan <= 0 ||
+      config.maxCandidateEvaluationsPerEvent <= 0 || config.maxAcceptedActions <= 0) {
+    return optimizeWithComparisonSlots(problem, region);
+  }
+  const roots = task.compare.rootIds;
+  const forks = comparisonForks(index, roots, task.compare.lcaId).filter(([parent, selected]) =>
+    placementRegion(index, region, parent, selected, problem.prevPolicy, config));
+  if (!forks.length) return optimizeWithComparisonSlots(problem, region);
+  const start = now(), deadline = start + config.optimizeBudgetMs;
+  const constrained = { ...config,
+    optimizeBudgetMs: config.optimizeBudgetMs - Math.min(22, config.optimizeBudgetMs / 6),
+    maxCandidateEvaluationsPerEvent: config.maxCandidateEvaluationsPerEvent -
+      Math.min(12, Math.floor(config.maxCandidateEvaluationsPerEvent / 12)),
+    maxAcceptedActions: config.maxAcceptedActions - (config.maxAcceptedActions > 4 ? 1 : 0)
+  };
+  const result = optimizeWithComparisonSlots({ ...problem, config: constrained }, region);
+  const open = () => now() < deadline && result.evaluatedCount < config.maxCandidateEvaluationsPerEvent &&
+    result.acceptedActions.length < config.maxAcceptedActions;
+  const inside = new Set(roots.flatMap(id => index.subtreeNodes.get(id)));
+
+  for (const [parentId, selected] of forks) {
+    if (!open()) break;
+    const proposed = placementRegion(index, region, parentId, selected, result.policy, config);
+    if (!proposed) continue;
+    const local = { ...problem, region: { ...proposed, referencePositions: problem.prevPositions } };
+    const old = result.target, oldPolicy = result.policy;
+    const before = rootDistances(old, roots), beforeLoss = evaluate(index, old, oldPolicy, local);
+    const variants = selected.size > 1
+      ? forkPlacements(index, old, oldPolicy, parentId, selected, config.minGap)
+      : approachOtherRoots(index, old, oldPolicy, parentId, selected, roots, config);
+    let best = null, tried = 0;
+    for (const { points, order } of variants) {
+      if (!open() || tried >= config.maxCandidatesPerScan) break;
+      result.evaluatedCount++;
+      tried++;
+      const after = rootDistances(points, roots);
+      if (before.mean - after.mean < Math.max(1, config.minGap / 4) ||
+          after.span > before.span + config.numericTolerance) continue;
+      const reorders = sameOrder(oldPolicy.order.get(parentId), order) ? [] : [{ type: "reorder", parentId, order }];
+      const ordered = reorders.length ? applyAction(index, oldPolicy, reorders[0]) : oldPolicy;
+      const attachment = attachmentPolicy(index, ordered, points, parentId, config);
+      if (!attachment) continue;
+      const edits = attachment.filter(edit => edit.type === "anchor"
+        ? Math.abs(edit.alpha - (oldPolicy.anchor.get(parentId) ?? 0.5)) > config.numericTolerance
+        : Math.abs(edit.gapExtra - getGapExtra(oldPolicy, edit.leftId, edit.rightId)) > config.numericTolerance);
+      const action = { type: "joint", family: "comparisonPlacement", parentId, changes: [...reorders, ...edits] };
+      const policy = applyAction(index, oldPolicy, action);
+      if (!checkHardConstraints(index, points, policy, local.region, config).ok) continue;
+      const loss = evaluate(index, points, policy, local);
+      if (compareShapeCost(loss) > compareShapeCost(beforeLoss) + config.numericTolerance) continue;
+      // Distance is the placement objective. Use displacement only when two
+      // layouts offer effectively the same separation of the selected roots.
+      const tie = best && Math.abs(after.mean - best.after.mean) <= config.numericTolerance;
+      let displacement = 0;
+      for (const id of proposed.movableNodes) displacement += (points.get(id).x - old.get(id).x) ** 2;
+      if (!best || after.mean < best.after.mean - config.numericTolerance || (tie && displacement < best.displacement)) {
+        best = { points, policy, displacement, action, after };
+      }
+    }
+    if (!best) continue;
+    result.beforePlacement ??= result.target;
+    result.target = best.points;
+    result.policy = best.policy;
+    result.acceptedActions.push(best.action);
+    Object.assign(region, proposed);
+    const first = rootDistances(result.beforePlacement, roots);
+    result.placement = { rootIds: [...roots], parentId, spanBefore: first.span, spanAfter: best.after.span,
+      meanDistanceBefore: first.mean, meanDistanceAfter: best.after.mean,
+      movedOutsideSelection: diffChangedIds(index, result.beforePlacement, result.target).filter(id => !inside.has(id)) };
+  }
+  if (result.beforePlacement) {
+    result.changedIds = diffChangedIds(index, problem.prevPositions, result.target);
+    result.stopReason = "comparison-placement";
+    result.lossesBefore = evaluate(index, problem.prevPositions, problem.prevPolicy, { ...problem, region });
+    result.lossesAfter = evaluate(index, result.target, result.policy, { ...problem, region });
+  }
+  result.elapsedMs = now() - start;
+  return result;
+}
+
 // Encode the actual positions of the sibling roots after sliding one flank.
 // This lets the next incremental event reuse the same native anchor/gap policy.
 function attachmentPolicy(index, policy, points, parentId, config) {
@@ -2256,7 +2384,7 @@ export function updateIncrementalLayoutSession(session, rawTask = { mode: "overv
       session.policy,
       session.config
     );
-    result = task.kind === "Compare" ? optimizeWithComparisonSlots(frozen, region) : optimizeLocal(frozen);
+    result = task.kind === "Compare" ? optimizeComparisonPlacement(frozen, region) : optimizeLocal(frozen);
     session.target = copyPointMap(result.target);
     session.policy = clonePolicy(result.policy);
   }

@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { createIncrementalLayoutSession, updateIncrementalLayoutSession } from "../taskAwareLayout.js";
 
-// Real scene from the demo: the neck lies between the selected comb and tail.
+// Isolate contour fitting before the selected subtrees are placed as whole blocks.
+// The neck lies between the selected comb and tail in the demo.
 const roots = ["ZB-comb", "ZB-tail"];
 function compare(fitContours, config = {}) {
   const session = createIncrementalLayoutSession("shapeZoo", { optimizeBudgetMs: 4000, ...config });
-  const { aware } = updateIncrementalLayoutSession(session, { mode: "compare", rootIds: roots, fitContours });
+  const { aware } = updateIncrementalLayoutSession(session, { mode: "compare", rootIds: roots, fitContours, placeSubtrees: false });
   return { session, report: aware.report };
 }
 

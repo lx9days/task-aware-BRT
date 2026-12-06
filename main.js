@@ -8,7 +8,7 @@ import {
   listNodes,
   taskModes,
   updateIncrementalLayoutSession
-} from "./taskAwareLayout.js?v=joint-layout-1";
+} from "./taskAwareLayout.js?v=subtree-placement-1";
 
 import { createFocusDisplay } from "./focusDisplay.js?v=soft-focus-2";
 import { updateFocusSurface } from "./focusSurface.js";
@@ -371,7 +371,7 @@ function updateControls() {
       : "已选好 " + count + " 棵子树，点击 Compare。";
   }
   elements["run-compare"].disabled = !ready;
-  elements["compare-hint"].textContent = count > 2 && !comparisonHighlight ? "A 为固定参照。" + message : message;
+  elements["compare-hint"].textContent = count > 2 && !comparisonHighlight ? "以 A 建立结构对应。" + message : message;
   if (mode === "compare" && !comparisonHighlight) {
     elements["selection-note"].textContent = selected.length
       ? "待比较：" + selected.join(" ↔ ") : "等待选择 " + count + " 个子树根。";
@@ -544,6 +544,7 @@ function describeActions(actions) {
     return "无接受动作";
   }
   return actions.map((action) => {
+    if (action.family === "comparisonPlacement") return "调整比较根及周围分支的位置";
     if (action.family === "jointComparisonContours") return "在可用空间内对齐共同分支";
     if (action.family === "pathSideFit") return action.matched
       ? `对齐同一步的侧枝 ${action.root}` : `缩短 ${action.parentId} → ${action.root} 的侧枝接入线`;
@@ -617,7 +618,8 @@ function draw(svgElement, layout, opacity = 1) {
   // projection as the final result, and keep the live solver session intact.
   const stage = elements["layout-stage"].value;
   if (stage !== "final") {
-    const points = stage === "standard" ? session.initial : layout.report.beforeJoint;
+    const points = stage === "standard" ? session.initial
+      : stage === "fixed" ? layout.report.beforePlacement : layout.report.beforeJoint;
     if (points) layout = materializeDisplayLayout(layout, points);
   }
   ensureViewport(svgElement, layout);
@@ -756,11 +758,17 @@ function runTask({ mode = state.mode, autoCompare = false, paths, patternOptions
   const nextAware = updateIncrementalLayoutSession(session, task);
   latestAware = nextAware;
   hideLayoutStages();
-  if (nextAware.task.valid && task.fitContours && (mode === "pathPattern" || (mode === "compare" && !autoCompare))) {
+  const report = nextAware.aware.report;
+  const manualCompare = mode === "compare" && !autoCompare;
+  if (nextAware.task.valid && (manualCompare || (mode === "pathPattern" && task.fitContours))) {
     elements["layout-stage-field"].hidden = false;
     const previous = elements["layout-stage"].querySelector('[value="previous"]');
-    previous.disabled = !nextAware.aware.report.beforeJoint;
-    previous.textContent = previous.disabled ? "协同调整前（与结果相同）" : "协同调整前";
+    previous.hidden = !report.beforeJoint;
+    previous.disabled = previous.hidden;
+    const fixed = elements["layout-stage"].querySelector('[value="fixed"]');
+    fixed.hidden = !manualCompare;
+    fixed.disabled = !report.beforePlacement;
+    fixed.textContent = fixed.disabled ? "固定根结果（与本次相同）" : "固定根结果";
   }
   if (nextAware.task.analysis?.valid) {
     pathHighlight = showPathAnalysis(nextAware.task.analysis, mode, before, session.target);
@@ -786,6 +794,8 @@ function runTask({ mode = state.mode, autoCompare = false, paths, patternOptions
   if (nextAware.task.pattern && !nextAware.aware.report.region.editableParents.size) stop = "识别完成，本轮无需移动";
   else if (nested) stop = "子树重叠，仅高亮";
   else if (compare && !nextAware.task.valid) stop = "根下无可对齐的共同边，仅高亮";
+  else if (report.beforePlacement) stop = "已调整比较子树的位置";
+  else if (compare?.sharedEdges === false) stop = "已比较选区，位置保持原样";
   else if (nextAware.aware.report.beforeJoint) stop = "已完成协同调整";
   else if (stop === "path-contour-fit") stop = "已按路径调整布局";
   else if (stop === "contour-fit") stop = "已按选区间的空隙调整侧枝";
@@ -794,9 +804,16 @@ function runTask({ mode = state.mode, autoCompare = false, paths, patternOptions
   elements["policy-actions"].textContent = describeActions(nextAware.aware.report.acceptedActions);
   elements["policy-region"].textContent = describeRegion(nextAware.aware.report);
   elements["selection-note"].textContent = comparisonHighlight
-    ? (nested ? "子树重叠，只比较结构；重叠处优先显示差异。" : autoCompare ? "全树近似检测：" : "") + comparisonHighlight.description
+    ? (nested ? "子树重叠，只比较结构；重叠处优先显示差异。" : autoCompare ? "全树近似检测："
+      : compare?.sharedEdges === false ? "根下没有共同边可对齐，本轮比较选区位置和结构差异。" : "") + comparisonHighlight.description
     : nextAware.aware.report.summary;
-  elements["aware-description"].textContent = `${taskModes[task.mode].label} · ${nextAware.aware.report.acceptedActions.length} 个接受动作`;
+  const placement = report.placement;
+  if (placement && placement.spanBefore > 0) {
+    const span = placement.rootIds.length === 2 ? "两个根的水平间距" : "最左、最右所选根的水平间距";
+    elements["aware-description"].textContent = `本次结果 · ${span}从 ${Math.round(placement.spanBefore)} 变为 ${Math.round(placement.spanAfter)}（布局单位）`;
+  } else {
+    elements["aware-description"].textContent = `${taskModes[task.mode].label} · ${report.acceptedActions.length} 个接受动作`;
+  }
   elements["aware-metrics"].textContent = lossText(nextAware.aware.metrics);
 
   startAnimation(nextAware, currentFrame);

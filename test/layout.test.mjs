@@ -78,12 +78,13 @@ function approxEqual(left, right, epsilon = 1e-6) {
   assert.deepEqual(datasets.triForkConflict.root.children.map((node) => node.id), sourceOrder, "input data should remain immutable");
 }
 
+// Isolate the anchored shape solver to check its original local movement closure.
 // Use a generous deadline for algorithm regressions; wall-clock performance
 // is checked separately so scheduler jitter cannot change the expected result.
 for (const [nodeAId, nodeBId] of [["MA", "MB"], ["MA1", "MB1"]]) {
   const session = createIncrementalLayoutSession("mediumIrregular", { optimizeBudgetMs: 5000 });
   const previous = new Map(session.target);
-  const result = updateIncrementalLayoutSession(session, { mode: "compare", nodeAId, nodeBId });
+  const result = updateIncrementalLayoutSession(session, { mode: "compare", nodeAId, nodeBId, placeSubtrees: false });
   const report = result.aware.report;
   assert.ok(report.changedIds.length > 0, `${nodeAId}/${nodeBId} should change layout`);
   assert.ok(report.lossesAfter.task < report.lossesBefore.task, "comparison must improve task loss");
@@ -133,13 +134,13 @@ for (const [nodeAId, nodeBId] of [["MA", "MB"], ["MA1", "MB1"]]) {
   assert.equal(result.aware.report.metricVersions.compareShape, "log-v2");
 }
 
-// Equal root-relative geometry must not trigger compaction, approach, or moves
-// in neighbouring branches. This pair used to move 28 nodes (20 unselected).
+// The anchored solver must stop when the relative shapes already agree. Final
+// placement can separately improve the viewing distance between these roots.
 {
   const session = createIncrementalLayoutSession("fiveComparisons");
   const previous = new Map(session.target);
   const report = updateIncrementalLayoutSession(session, {
-    mode: "compare", nodeAId: "A1-F", nodeBId: "B1-F"
+    mode: "compare", nodeAId: "A1-F", nodeBId: "B1-F", placeSubtrees: false
   }).aware.report;
   assert.equal(report.stopReason, "already-aligned");
   assert.equal(report.acceptedActions.length, 0);
@@ -184,7 +185,7 @@ for (const rootIds of [["A", "B", "C"], ["A", "B", "C", "D"]]) {
   assert.equal(edges.size, inside.size - rootIds.length);
   for (const [id, pt] of previous) {
     if (!inside.has(id)) {
-      assert.deepEqual(session.target.get(id), pt, "unselected node moved: " + id);
+      if (aware.report.region.fixedBoundaryNodes.has(id)) assert.deepEqual(session.target.get(id), pt);
       assert.ok(!nodes.has(id) && !edges.has(id));
     }
   }
@@ -199,9 +200,15 @@ for (const rootIds of [["A", "B", "C"], ["A", "B", "C", "D"]]) {
     assert.equal(edges.get(id + "-P1"), colorP);
   }
   for (const id of ["B-F3", "C-F3", "C-V"]) assert.equal(nodes.get(id), "compare-different");
-  for (const id of aware.report.changedIds) assert.ok(inside.has(id));
-  for (const id of session.index.subtreeNodes.get(rootIds[0])) assert.deepEqual(session.target.get(id), previous.get(id));
-  for (const id of rootIds) assert.deepEqual(session.target.get(id), previous.get(id));
+  for (const id of aware.report.changedIds) assert.ok(aware.report.region.movableNodes.has(id));
+  // The first subtree supplies the reference shape even if its root slides.
+  const root = rootIds[0];
+  const dx = session.target.get(root).x - previous.get(root).x;
+  for (const id of session.index.subtreeNodes.get(root)) {
+    assert.ok(approxEqual(session.target.get(id).x - previous.get(id).x, dx));
+  }
+  const anchored = aware.report.beforePlacement ?? session.target;
+  for (const id of rootIds) assert.deepEqual(anchored.get(id), previous.get(id));
   assert.ok(aware.report.lossesAfter.taskByFamily.correspondence < aware.report.lossesBefore.taskByFamily.correspondence);
 
 }
@@ -230,17 +237,18 @@ for (const rootIds of [["A", "B", "C"], ["A", "B", "C", "D"]]) {
   }
 }
 
-// Only the third P branch has reversed siblings; aligning it should leave
-// the reference and the already aligned peer exactly where they were.
+// Only the third P branch has reversed siblings. The shape solver leaves
+// the reference and the already aligned peer intact before placement.
 {
   const session = createIncrementalLayoutSession("fiveComparisons", { optimizeBudgetMs: 5000 });
   const rootIds = ["A1-P", "A2-P", "B1-P"];
   const before = new Map(session.target);
   const { aware } = updateIncrementalLayoutSession(session, { mode: "compare", rootIds });
   assert.ok(aware.report.changedIds.length > 0);
+  const anchored = aware.report.beforePlacement ?? session.target;
   const third = new Set(session.index.subtreeNodes.get("B1-P"));
   for (const [id, point] of before) {
-    if (!third.has(id) || id === "B1-P") assert.deepEqual(session.target.get(id), point);
+    if (!third.has(id) || id === "B1-P") assert.deepEqual(anchored.get(id), point);
   }
 }
 

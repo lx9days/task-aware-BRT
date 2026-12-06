@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { createIncrementalLayoutSession, updateIncrementalLayoutSession } from "../taskAwareLayout.js";
 import { comparisonSlots, slotIntrusion } from "../comparisonSlots.js";
 
+// Exercise the anchored matching/contour stage independently of whole-subtree placement.
 function run(dataset, rootIds, config) {
   const session = createIncrementalLayoutSession(dataset, { optimizeBudgetMs: 3000, ...config });
-  const { aware } = updateIncrementalLayoutSession(session, { mode: "compare", rootIds, fitContours: true });
+  const { aware } = updateIncrementalLayoutSession(session, { mode: "compare", rootIds, fitContours: true, placeSubtrees: false });
   return { session, report: aware.report };
 }
 const roots = ["ZB-comb", "ZB-tail"];
