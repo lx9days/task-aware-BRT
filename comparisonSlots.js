@@ -1,6 +1,6 @@
 // Find background branches between selected arms, including selections below a
 // common fork. Only the actual selected silhouettes contribute slot walls.
-export function comparisonSlots(index, policy, rootIds) {
+export function comparisonSlots(index, policy, rootIds, includeAdjacent = false) {
   const byFork = new Map();
   for (const root of rootIds) {
     for (let arm = root, fork = index.parent.get(arm); fork != null; arm = fork, fork = index.parent.get(arm)) {
@@ -17,11 +17,14 @@ export function comparisonSlots(index, policy, rootIds) {
     for (const arm of policy.order.get(fork)) {
       if (arms.has(arm)) {
         if (left) {
-          for (const root of middle) slots.push({ root, left, right: arms.get(arm) });
+          for (const root of middle) {
+            if (index.nodeMap.get(root).children.length) slots.push({ root, left, right: arms.get(arm) });
+          }
+          if (includeAdjacent && !middle.length) slots.push({ root: null, left, right: arms.get(arm) });
         }
         left = arms.get(arm);
         middle = [];
-      } else if (left && index.nodeMap.get(arm).children.length) {
+      } else if (left) {
         middle.push(arm);
       }
     }
@@ -46,4 +49,30 @@ export function comparisonWalls(index, positions, slot, minGap) {
     }
   }
   return walls;
+}
+
+
+// Squared penetration of the background silhouette into the selected glyph
+// clearances. Walls move with the candidate drawing, not with last frame.
+export function slotIntrusion(index, points, slot, minGap) {
+  const walls = comparisonWalls(index, points, slot, minGap);
+  if (slot.root === null) {
+    let intrusion = 0;
+    for (const { left, right } of walls.values()) {
+      if (left !== undefined && right !== undefined) intrusion += Math.max(0, left - right) ** 2;
+    }
+    return intrusion;
+  }
+  const rows = new Map();
+  for (const id of index.subtreeNodes.get(slot.root)) {
+    const {depth, width} = index.nodeMap.get(id);
+    const wall = walls.get(depth);
+    if (!wall) continue;
+    const row = rows.get(depth) || { left: 0, right: 0 };
+    const x = points.get(id).x;
+    row.left = Math.max(row.left, (wall.left ?? -Infinity) - x + width / 2);
+    row.right = Math.max(row.right, x + width / 2 - (wall.right ?? Infinity));
+    rows.set(depth, row);
+  }
+  return [...rows.values()].reduce((sum, row) => sum + row.left ** 2 + row.right ** 2, 0);
 }

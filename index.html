@@ -23,6 +23,15 @@
             <label>查看焦点 <select id="focus-node"></select></label>
             <button id="focus-pick" type="button" aria-pressed="false">在图上选焦点</button>
             <span id="focus-status" role="status"></span>
+            <span id="layout-stage-field" hidden>
+              <label>同倍率对照
+                <select id="layout-stage">
+                  <option value="standard">标准 BRT</option>
+                  <option value="previous">协同调整前</option>
+                  <option value="final" selected>本次结果</option>
+                </select>
+              </label>
+            </span>
           </fieldset>
           <div id="tree-legend" role="group" aria-labelledby="legend-label">
             <strong id="legend-label">颜色图例</strong>
@@ -124,6 +133,6 @@
       </aside>
     </main>
     <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
-    <script type="module" src="./main.js?v=contour-fit-1"></script>
+    <script type="module" src="./main.js?v=joint-layout-1"></script>
   </body>
 </html>

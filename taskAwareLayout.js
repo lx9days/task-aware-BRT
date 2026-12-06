@@ -1,4 +1,5 @@
-import { comparisonSlots, comparisonWalls } from "./comparisonSlots.js";
+import { sideAttachmentGoals, attachmentSlot, shiftInsideSlot } from "./pathSideSlots.js";
+import { comparisonSlots, comparisonWalls, slotIntrusion } from "./comparisonSlots.js";
 import { fitContourToSlot } from "./contourPacking.js";
 import { buildLayout, datasets } from "./layout.js";
 import { analyzePatternSearch, analyzePatternOutliers, discoverPatternExamples, validatePatternSearchOptions } from "./patternAnalysis.js?v=f38333b6";
@@ -1747,68 +1748,327 @@ function beforeContourFit(config) {
   };
 }
 
-// The compare solver anchors the chosen roots. A separate, bounded pass can
-// reclaim space only in an intervening background branch, without touching
-// the correspondence the first pass achieved.
+// Place directly corresponding child blocks on the same local axis. Work up
+// from the leaves so every parent sees the actual packed shape of its children.
+function comparisonBlockCandidate(problem, result, group, placement, compact, canContinue, slotX) {
+  const { index, region, config, task } = problem;
+  const matches = group.layoutMatches ?? group.matches;
+  const mapping = new Map(matches.map(({a, b}) => [a, b]));
+  const bottomUp = matches.filter(({a, b}) => getNode(index, a).children.length && getNode(index, b).children.length)
+    .sort((a, b) => index.depth.get(b.a) - index.depth.get(a.a));
+  const changes = [], points = copyPointMap(result.target), policy = clonePolicy(result.policy);
+  const referenceFixed = task.compare.rootIds.length > 2;
+  for (const {a, b} of bottomUp) {
+    if (!canContinue()) return null;
+    const sourceOrder = getPolicyChildren(index, policy, a), peerOrder = getPolicyChildren(index, policy, b);
+    const sourceCommon = sourceOrder.filter(id => peerOrder.includes(mapping.get(id))), peerCommon = sourceCommon.map(id => mapping.get(id));
+    if (!sourceCommon.length) continue;
+    const alreadyAligned = sourceCommon.every((id, i) => Math.abs(
+      (points.get(id).x - points.get(a).x) - (points.get(peerCommon[i]).x - points.get(b).x)
+    ) <= config.numericTolerance);
+    // Keep already-matching local geometry, unless edited descendants require
+    // their parent to be packed again around the updated contours.
+    if (alreadyAligned && !changes.some(change =>
+      isAncestor(index, a, change.parentId) || isAncestor(index, b, change.parentId))) continue;
+    const referenceOffset = (points.get(sourceCommon[0]).x + points.get(sourceCommon.at(-1)).x) / 2 - points.get(a).x;
+    for (const [parentId, common, oldOrder] of [[a, sourceCommon, sourceOrder], [b, peerCommon, peerOrder]]) {
+      if (!region.editableParents.has(parentId) || (parentId === a && referenceFixed) || oldOrder.length < 2) continue;
+      const parent = getNode(index, parentId), remaining = oldOrder.filter(id => !common.includes(id));
+      let order = oldOrder;
+      if (placement !== "preserve" && parent.orderPolicy !== "fixed") {
+        // Keep unmatched arms stable within their group. Try the nearest
+        // original side of the common block or the side away from the slot.
+        const split = placement === "outside" ? (points.get(parentId).x < slotX ? remaining.length : 0)
+          : remaining.filter(id => oldOrder.indexOf(id) < oldOrder.indexOf(common[0])).length;
+        const proposed = [...remaining.slice(0, split), ...common, ...remaining.slice(split)];
+        if (satisfiesPrecedence(proposed, parent.precedence)) order = proposed;
+      }
+      if (!sameOrder(oldOrder, order)) {
+        changes.push({type: "reorder", parentId, order});
+        policy.order.set(parentId, order);
+      }
+      if (compact) {
+        for (let i = 1; i < order.length; i++) {
+          const leftId = order[i - 1], rightId = order[i];
+          if (getGapExtra(policy, leftId, rightId) <= config.numericTolerance) continue;
+          changes.push({type: "gap", parentId, leftId, rightId, gapExtra: 0});
+          policy.gapExtra.delete(pairKey(leftId, rightId));
+        }
+      }
+      const geometry = layoutEditableGeometry(index, parentId, points, policy, new Set([parentId]), config, new Map());
+      const offsets = geometry.positionsRel, x0 = offsets.get(order[0]), span = offsets.get(order.at(-1)) - x0;
+      const midpoint = (offsets.get(common[0]) + offsets.get(common.at(-1))) / 2;
+      const oldAlpha = policy.anchor.get(parentId) ?? 0.5;
+      const alpha = clamp01((midpoint - x0 - (referenceFixed ? referenceOffset : 0)) / span);
+      if (Math.abs(alpha - oldAlpha) > config.numericTolerance) {
+        changes.push({type: "anchor", parentId, alpha});
+        policy.anchor.set(parentId, alpha);
+      }
+      const parentX = points.get(parentId).x;
+      const shift = (oldAlpha - alpha) * span;
+      let repacked = false;
+      for (const [id, dx] of offsets) {
+        if (id === parentId) continue;
+        const x = parentX + dx + shift;
+        if (Math.abs(x - points.get(id).x) > config.numericTolerance) repacked = true;
+        points.get(id).x = x;
+      }
+      if (repacked && !changes.some(change => change.parentId === parentId)) changes.push({type: "repack", parentId});
+    }
+  }
+  return changes.length ? { changes, points, policy } : null;
+}
+
+function fitComparisonBackground(problem, region, slot, positions, policy, budget, canContinue, maxTrials) {
+  const { index, config } = problem;
+  if (!canContinue()) return null;
+  const ids = index.subtreeNodes.get(slot.root);
+  const movableNodes = new Set([...region.movableNodes, ...ids]);
+  const parents = ids.filter(id => getNode(index, id).children.length > 1);
+  const editableParents = new Set([...region.editableParents, ...parents]);
+  if (!parents.length || movableNodes.size > config.maxMovableNodes || editableParents.size > config.maxEditableParents) return null;
+  const fixedBoundaryNodes = new Set([...region.fixedBoundaryNodes].filter(id => !movableNodes.has(id)));
+  const slotRegion = { ...region, movableNodes, fixedBoundaryNodes, editableParents,
+    blockRoots: [...new Set([...region.blockRoots, slot.root])], referencePositions: problem.prevPositions };
+  let trialPolicy;
+  const fit = fitContourToSlot({ index, positions, policy, rootId: slot.root,
+    walls: comparisonWalls(index, positions, slot, config.minGap), canContinue, maxTrials,
+    realize(changes) {
+      budget.evaluatedCount++;
+      const action = { type: "joint", changes };
+      trialPolicy = applyAction(index, policy, action);
+      return relayoutChangedParents(index, positions, policy, trialPolicy, action, config);
+    },
+    accept(points) { return checkHardConstraints(index, points, trialPolicy, slotRegion, config).ok; }
+  });
+  if (!fit) return null;
+  slotRegion.editableParents = new Set([...region.editableParents, ...fit.changes.map(change => change.parentId)]);
+  return { ...fit, policy: applyAction(index, policy, { type: "joint", changes: fit.changes }),
+    region: { editableParents: slotRegion.editableParents, movableNodes, fixedBoundaryNodes, blockRoots: slotRegion.blockRoots } };
+}
+
+function refineComparisonBlocks(problem, region, slots, result, canContinue) {
+  const {index, config, task} = problem;
+  for (const group of task.compare.groups) {
+    const relevantSlots = slots.filter(slot => [group.rootA, group.rootB].some(
+      id => slot.left.includes(id) || slot.right.includes(id)));
+    if (!relevantSlots.length || !canContinue()) continue;
+    const expanded = { ...problem, region };
+    const before = evaluate(index, result.target, result.policy, expanded);
+    if (compareShapeCost(before) <= config.numericTolerance) continue;
+    let best = null;
+    const slotX = (result.target.get(group.rootA).x + result.target.get(group.rootB).x) / 2;
+    const ceilings = relevantSlots.map(slot => slotIntrusion(index, result.target, slot, config.minGap));
+    const variants = [["outside", true], ["nearest", true], ["preserve", false],
+      ["nearest", false], ["preserve", true], ["outside", false]];
+    for (const [placement, compact] of variants) {
+      if (!canContinue()) break;
+      const trial = comparisonBlockCandidate(problem, result, group, placement, compact, canContinue, slotX);
+      if (!trial || !canContinue()) continue;
+      result.evaluatedCount++;
+      const after = evaluate(index, trial.points, trial.policy, expanded);
+      if (after.J >= (best?.loss ?? before).J - config.epsilon ||
+          after.task >= before.task - config.numericTolerance ||
+          ["correspondence", "alignment", "ordering"].some(name =>
+            (after.taskByFamily[name] || 0) > (before.taskByFamily[name] || 0) + config.numericTolerance)) continue;
+      let trialRegion = region, fits = true;
+      // A better position for the matched branches can alter the slot itself.
+      // Fit the interior against these candidate walls, then validate the whole drawing.
+      for (const [i, slot] of relevantSlots.entries()) {
+        const pressure = slotIntrusion(index, trial.points, slot, config.minGap);
+        if (pressure <= ceilings[i] + config.numericTolerance) continue;
+        const fit = slot.root !== null && fitComparisonBackground(problem, trialRegion, slot,
+          trial.points, trial.policy, result, canContinue, 6);
+        if (!fit || fit.costAfter > ceilings[i] + config.numericTolerance) { fits = false; break; }
+        trial.points = fit.positions;
+        trial.policy = fit.policy;
+        trial.changes.push(...fit.changes);
+        trialRegion = { ...trialRegion, ...fit.region };
+      }
+      if (!fits || !checkHardConstraints(index, trial.points, trial.policy,
+        { ...trialRegion, referencePositions: problem.prevPositions }, config).ok) continue;
+      const finalProblem = { ...problem, region: trialRegion };
+      const loss = evaluate(index, trial.points, trial.policy, finalProblem);
+      const original = evaluate(index, result.target, result.policy, finalProblem);
+      const gain = original.J - loss.J;
+      if (gain > Math.max(config.epsilon, best?.gain ?? 0)) best = { ...trial, loss, gain, region: trialRegion };
+    }
+    if (!best) continue;
+    Object.assign(region, best.region);
+    result.beforeJoint ??= result.target;
+    result.acceptedActions.push({type: "joint", family: "jointComparisonContours", changes: best.changes});
+    result.target = best.points;
+    result.policy = best.policy;
+    result.changedIds = diffChangedIds(index, problem.prevPositions, best.points);
+    result.stopReason = "joint-comparison";
+  }
+}
+
 function optimizeWithComparisonSlots(problem, region) {
   const { index, task, config } = problem;
   const slots = task.fitContours && task.compare?.rootIds
-    ? comparisonSlots(index, problem.prevPolicy, task.compare.rootIds) : [];
+    ? comparisonSlots(index, problem.prevPolicy, task.compare.rootIds, true) : [];
   if (!slots.length || config.maxScans <= 0 || config.maxCandidatesPerScan <= 0) return optimizePolicies(problem);
 
   const start = now();
   const deadline = start + config.optimizeBudgetMs;
-  const result = optimizePolicies({ ...problem, config: beforeContourFit(config) });
+  const backgroundSlots = slots.filter(slot => slot.root !== null);
+  const result = optimizePolicies(backgroundSlots.length ? { ...problem, config: beforeContourFit(config) } : problem);
   const canContinue = () => now() < deadline &&
     result.acceptedActions.length < config.maxAcceptedActions &&
     result.evaluatedCount < config.maxCandidateEvaluationsPerEvent;
 
-  for (const slot of slots) {
+  for (const slot of backgroundSlots) {
     if (!canContinue()) break;
-    const ids = index.subtreeNodes.get(slot.root);
-    const parents = ids.filter(id => index.nodeMap.get(id).children.length > 1);
-    if (!parents.length || ids.length + region.movableNodes.size > config.maxMovableNodes ||
-        parents.length + region.editableParents.size > config.maxEditableParents) continue;
-
-    const walls = comparisonWalls(index, result.target, slot, config.minGap);
-    const movableNodes = new Set([...region.movableNodes, ...ids]);
-    const fixedBoundaryNodes = new Set([...region.fixedBoundaryNodes].filter(id => !movableNodes.has(id)));
-    const slotRegion = { ...region, movableNodes, fixedBoundaryNodes, blockRoots: [...region.blockRoots, slot.root],
-      editableParents: new Set([...region.editableParents, ...parents]), referencePositions: problem.prevPositions };
-    let trialPolicy;
-    const fit = fitContourToSlot({
-      index, positions: result.target, policy: result.policy, rootId: slot.root, walls,
-      canContinue, maxTrials: Math.min(48, config.maxCandidateEvaluationsPerEvent - result.evaluatedCount),
-      realize(changes) {
-        result.evaluatedCount++;
-        const action = { type: "joint", changes };
-        trialPolicy = applyAction(index, result.policy, action);
-        return relayoutChangedParents(index, result.target, result.policy, trialPolicy, action, config);
-      },
-      accept(points) {
-        return checkHardConstraints(index, points, trialPolicy, slotRegion, config).ok;
-      }
-    });
+    const fit = fitComparisonBackground(problem, region, slot, result.target, result.policy, result, canContinue, 48);
     if (!fit) continue;
-    const action = { type: "joint", family: "contourFit", parentId: slot.root,
-      changes: fit.changes, costBefore: fit.costBefore, costAfter: fit.costAfter };
-    const nextPolicy = applyAction(index, result.policy, action);
-    const changedParents = fit.changes.map(change => change.parentId);
-    const editableParents = new Set([...region.editableParents, ...changedParents]);
-    Object.assign(region, { editableParents, movableNodes, fixedBoundaryNodes, blockRoots: slotRegion.blockRoots });
-    result.acceptedActions.push(action);
+    Object.assign(region, fit.region);
+    result.acceptedActions.push({ type: "joint", family: "contourFit", parentId: slot.root,
+      changes: fit.changes, costBefore: fit.costBefore, costAfter: fit.costAfter });
     result.target = fit.positions;
-    result.policy = nextPolicy;
+    result.policy = fit.policy;
     result.changedIds = diffChangedIds(index, problem.prevPositions, fit.positions);
     result.stopReason = "contour-fit";
   }
-  if (result.stopReason === "contour-fit") {
+  // Re-evaluate clearance with both the selected silhouettes and the background
+  // in their proposed positions, retaining the ordinary result as fallback.
+  refineComparisonBlocks(problem, region, slots, result, canContinue);
+  if (result.beforeJoint || result.stopReason === "contour-fit") {
     const expanded = { ...problem, region };
     result.lossesBefore = evaluate(index, problem.prevPositions, problem.prevPolicy, expanded);
     result.lossesAfter = evaluate(index, result.target, result.policy, expanded);
   }
   result.elapsedMs = now() - start;
   return result;
+}
+
+// Encode the actual positions of the sibling roots after sliding one flank.
+// This lets the next incremental event reuse the same native anchor/gap policy.
+function attachmentPolicy(index, policy, points, parentId, config) {
+  const order = getPolicyChildren(index, policy, parentId);
+  const edits = [], merged = new Map(), cache = new Map();
+  const first = points.get(order[0]).x, last = points.get(order.at(-1)).x;
+  const parentX = points.get(parentId).x;
+  if (order.length < 2 || parentX < first - 1e-6 || parentX > last + 1e-6) return null;
+  edits.push({ type: "anchor", parentId, alpha: (parentX - first) / (last - first) });
+  for (const [i, child] of order.entries()) {
+    const contour = buildRigidGeometry(index, points, child, cache).contour;
+    const offset = points.get(child).x - first;
+    if (i > 0) {
+      let required = 0;
+      for (const [depth, row] of contour) {
+        if (merged.has(depth)) required = Math.max(required, merged.get(depth).max + config.minGap - row.min);
+      }
+      if (required > offset + 1e-6) return null;
+      edits.push({ type: "gap", parentId, leftId: order[i - 1], rightId: child, gapExtra: Math.max(0, offset - required) });
+    }
+    mergeContour(merged, contour, offset, 0);
+  }
+  return edits;
+}
+
+// Keep every route vertex in place. An exact peer can slide toward the reference
+// attachment offset, while a different pattern can shorten its own long stem.
+function refinePathSides(problem, result, deadline) {
+  const { index, task, config, region } = problem;
+  const goals = sideAttachmentGoals(index, task.analysis, result.target, region.editableParents, problem.sX);
+  const goalByRoot = new Map(goals.map(g => [g.root, g]));
+  const exactRoots = new Set(task.analysis.sideGroups.flatMap(group => group.groups
+    .filter(match => match.similarity >= 1).flatMap(match => [match.rootA, match.rootB])));
+  const sideRoots = new Set(task.analysis.steps.flatMap(step => step.branches.flat()));
+  const canTry = () => now() < deadline && result.evaluatedCount < config.maxCandidateEvaluationsPerEvent &&
+    result.acceptedActions.length < config.maxAcceptedActions;
+  for (const goal of goals.slice(0, 8)) {
+    if (!canTry()) break;
+    const { root, parent, target, exact } = goal;
+    const original = result.target, basePolicy = result.policy, before = result.lossesAfter;
+    const dx = original.get(root).x - original.get(parent).x, desired = target - dx;
+    const slot = attachmentSlot(index, original, root, config.minGap);
+    let best = null;
+    function tryShift(points, changes, freeSpace = slot, neighborRoot = null) {
+      if (!canTry()) return;
+      result.evaluatedCount++;
+      const slide = shiftInsideSlot(index, points, root, freeSpace, desired);
+      if (!slide) return;
+      const error = Math.abs(desired - slide.shift);
+      if (error >= Math.abs(desired) - 1e-6 || (best && error >= best.error - 1e-6)) return;
+      const edits = attachmentPolicy(index, basePolicy, slide.moved, parent, config);
+      if (!edits) return;
+      const action = { type: "joint", family: "pathSideFit", root, parentId: parent,
+        matched: exact, neighborRoot, offsetBefore: dx, offsetAfter: dx + slide.shift, targetOffset: target,
+        changes: [...changes, ...edits] };
+      const policy = applyAction(index, basePolicy, action);
+      if (!checkHardConstraints(index, slide.moved, policy, region, config).ok) return;
+      const loss = evaluate(index, slide.moved, policy, problem);
+      if (compareShapeCost(loss) > compareShapeCost(before) + config.numericTolerance ||
+          loss.task > before.task + config.numericTolerance ||
+          (loss.taskByFamily.ordering || 0) > (before.taskByFamily.ordering || 0) + config.numericTolerance) return;
+      best = { error, points: slide.moved, policy, loss, action };
+    }
+    tryShift(original, []);
+    function reshape(id, walls) {
+      if (!canTry() || index.subtreeNodes.get(id).length <= 2) return null;
+      return fitContourToSlot({ index, positions: original, policy: basePolicy, rootId: id, walls,
+        editableParents: region.editableParents, canContinue: () => canTry() &&
+          result.evaluatedCount + 1 < config.maxCandidateEvaluationsPerEvent, maxTrials: 8,
+        realize(changes) {
+          result.evaluatedCount++;
+          const joint = { type: "joint", changes };
+          const policy = applyAction(index, basePolicy, joint);
+          return relayoutChangedParents(index, original, basePolicy, policy, joint, config);
+        } });
+    }
+    // Exact peers keep the complete internal shape that the comparison aligned.
+    if (!exact && (!best || best.error > 1)) {
+      const walls = new Map([...slot].map(([level, row]) =>
+        [level, { left: row.left - desired, right: row.right - desired }]));
+      const fit = reshape(root, walls);
+      if (fit) tryShift(fit.positions, fit.changes);
+    }
+
+    // When a different lateral branch forms the limiting wall, try fitting
+    // that neighbor's profile too. A route vertex or exact pattern is pinned.
+    if ((!best || best.error > 1) && canTry()) {
+      const left = desired < 0;
+      const limits = [...slot.values()].map(row => ({ id: left ? row.leftId : row.rightId,
+        clearance: left ? row.min - row.left : row.right - row.max }));
+      const stop = limits.reduce((a, b) => b.clearance < a.clearance ? b : a);
+      let neighbor = stop.id;
+      while (neighbor != null && !sideRoots.has(neighbor)) neighbor = index.parent.get(neighbor);
+      if (neighbor != null && neighbor !== root && !exactRoots.has(neighbor) &&
+          !isAncestor(index, neighbor, root) && !isAncestor(index, root, neighbor) &&
+          region.movableNodes.has(neighbor)) {
+        const walls = attachmentSlot(index, original, neighbor, config.minGap);
+        const other = goalByRoot.get(neighbor);
+        if (other) {
+          const neighborShift = other.target - (original.get(neighbor).x - original.get(other.parent).x);
+          if (Math.sign(neighborShift) === Math.sign(desired)) {
+            const shift = shiftInsideSlot(index, original, neighbor, walls, neighborShift);
+            if (shift && Math.abs(shift.shift) > 1e-6) {
+              const edits = attachmentPolicy(index, basePolicy, shift.moved, other.parent, config);
+              if (edits) tryShift(shift.moved, edits, attachmentSlot(index, shift.moved, root, config.minGap), neighbor);
+            }
+          }
+        }
+        for (const [depth, row] of walls) {
+          const flank = slot.get(depth);
+          if (!flank) continue;
+          if (left) row.right = Math.min(row.right, flank.min + desired - config.minGap);
+          else row.left = Math.max(row.left, flank.max + desired + config.minGap);
+        }
+        const fit = reshape(neighbor, walls);
+        if (fit) tryShift(fit.positions, fit.changes, attachmentSlot(index, fit.positions, root, config.minGap), neighbor);
+      }
+    }
+    if (!best) continue;
+    result.beforeJoint ??= result.target;
+    result.target = best.points;
+    result.policy = best.policy;
+    result.lossesAfter = best.loss;
+    result.acceptedActions.push(best.action);
+    result.changedIds = diffChangedIds(index, problem.prevPositions, best.points);
+    result.stopReason = "path-side-fit";
+  }
 }
 
 // Preserve the submitted task's ordinary optimum before attempting the joint
@@ -1854,6 +2114,7 @@ function optimizeLocal(problem) {
       result.rejectionCounts.set(feasible.reason, (result.rejectionCounts.get(feasible.reason) || 0) + 1);
     }
   }
+  if (task.kind === "PathPattern") refinePathSides(problem, result, deadline);
   result.elapsedMs = now() - start;
   return result;
 }

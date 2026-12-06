@@ -8,7 +8,7 @@ import {
   listNodes,
   taskModes,
   updateIncrementalLayoutSession
-} from "./taskAwareLayout.js?v=contour-fit-1";
+} from "./taskAwareLayout.js?v=joint-layout-1";
 
 import { createFocusDisplay } from "./focusDisplay.js?v=soft-focus-2";
 import { updateFocusSurface } from "./focusSurface.js";
@@ -21,7 +21,7 @@ const elements = Object.fromEntries([
   "policy-alignment", "policy-objective", "policy-stop", "policy-actions",
   "policy-region", "selection-note", "aware-tree",
   "compare-hint", "run-compare", "aware-metrics", "aware-description", "reset-layout",
-  "reset-view", "focus-node", "focus-zoom", "focus-dim", "focus-pick", "focus-status"
+  "layout-stage", "layout-stage-field", "reset-view", "focus-node", "focus-zoom", "focus-dim", "focus-pick", "focus-status"
 ].map((id) => [id, document.getElementById(id)]));
 
 const compareSelects = ["a", "b", "c", "d"].map(slot => document.getElementById("compare-" + slot));
@@ -46,8 +46,15 @@ function clearInspection() {
 }
 
 function clearTaskFocus() {
+  hideLayoutStages();
   focusTask = null;
   clearInspection();
+}
+
+function hideLayoutStages() {
+  elements["layout-stage-field"].hidden = true;
+  elements["layout-stage"].value = "final";
+  elements["aware-metrics"].hidden = false;
 }
 
 function focusOptions() {
@@ -76,6 +83,7 @@ function syncFocus() {
 const pathControls = createPathControls({
   fillChoices: choices,
   onEdit(pairs) {
+    hideLayoutStages();
     pickingFocus = false;
     syncFocus();
     pathHighlight = state.mode === "pathPattern" ? previewPathPattern(session.index, pairs) : null;
@@ -536,6 +544,9 @@ function describeActions(actions) {
     return "无接受动作";
   }
   return actions.map((action) => {
+    if (action.family === "jointComparisonContours") return "在可用空间内对齐共同分支";
+    if (action.family === "pathSideFit") return action.matched
+      ? `对齐同一步的侧枝 ${action.root}` : `缩短 ${action.parentId} → ${action.root} 的侧枝接入线`;
     if (action.family === "contour") return action.fitted.length
       ? `为路径调整侧枝轮廓（${action.fitted.join("、")}）` : "沿目标路径调整接入位置";
     if (action.family === "contourFit") return `按空隙调整 ${action.parentId} 的轮廓`;
@@ -602,6 +613,13 @@ function edgeOpacity(edge) {
 }
 
 function draw(svgElement, layout, opacity = 1) {
+  // Review only the coordinates. Use the same camera, task colours and focus
+  // projection as the final result, and keep the live solver session intact.
+  const stage = elements["layout-stage"].value;
+  if (stage !== "final") {
+    const points = stage === "standard" ? session.initial : layout.report.beforeJoint;
+    if (points) layout = materializeDisplayLayout(layout, points);
+  }
   ensureViewport(svgElement, layout);
   layout = focusDisplay.project(layout);
   if (focusDisplay.animating && !animation && !focusFrame) {
@@ -737,6 +755,13 @@ function runTask({ mode = state.mode, autoCompare = false, paths, patternOptions
   const before = session.target;
   const nextAware = updateIncrementalLayoutSession(session, task);
   latestAware = nextAware;
+  hideLayoutStages();
+  if (nextAware.task.valid && task.fitContours && (mode === "pathPattern" || (mode === "compare" && !autoCompare))) {
+    elements["layout-stage-field"].hidden = false;
+    const previous = elements["layout-stage"].querySelector('[value="previous"]');
+    previous.disabled = !nextAware.aware.report.beforeJoint;
+    previous.textContent = previous.disabled ? "协同调整前（与结果相同）" : "协同调整前";
+  }
   if (nextAware.task.analysis?.valid) {
     pathHighlight = showPathAnalysis(nextAware.task.analysis, mode, before, session.target);
   }
@@ -761,6 +786,7 @@ function runTask({ mode = state.mode, autoCompare = false, paths, patternOptions
   if (nextAware.task.pattern && !nextAware.aware.report.region.editableParents.size) stop = "识别完成，本轮无需移动";
   else if (nested) stop = "子树重叠，仅高亮";
   else if (compare && !nextAware.task.valid) stop = "根下无可对齐的共同边，仅高亮";
+  else if (nextAware.aware.report.beforeJoint) stop = "已完成协同调整";
   else if (stop === "path-contour-fit") stop = "已按路径调整布局";
   else if (stop === "contour-fit") stop = "已按选区间的空隙调整侧枝";
   else if (stop === "already-aligned") stop = "共同结构已对齐";
@@ -814,6 +840,7 @@ elements["dataset-select"].addEventListener("change", () => {
   runTask({ mode: "overview" });
 });
 elements["compare-count"].addEventListener("change", () => {
+  hideLayoutStages();
   const count = Number(elements["compare-count"].value);
   pickingFocus = false;
   state.compareRoots = Array.from({ length: count }, (_, i) => state.compareRoots[i] ?? null);
@@ -825,6 +852,7 @@ compareSelects.forEach((select, i) => {
   select.addEventListener("change", () => {
     // Restoring the view refreshes the selectors. Keep the user's first choice.
     const id = select.value || null;
+    hideLayoutStages();
     if (id) restorePreviousComparison();
     comparisonHighlight = null;
     pickingFocus = false;
@@ -854,6 +882,18 @@ elements["reset-view"].addEventListener("click", () => {
   clearInspection();
   syncFocus();
   resetAllViewports();
+  redrawCanvas();
+});
+elements["layout-stage"].addEventListener("change", () => {
+  // If the user starts a comparison during the animation, inspect the
+  // completed snapshots immediately. Switching back also shows the final frame.
+  if (animation) {
+    cancelAnimationFrame(animationFrameId);
+    animationFrameId = 0;
+    animation = null;
+    session.display = copyPointMap(session.target);
+  }
+  elements["aware-metrics"].hidden = elements["layout-stage"].value !== "final";
   redrawCanvas();
 });
 for (const name of ["focus-zoom", "focus-dim", "focus-node"]) {
