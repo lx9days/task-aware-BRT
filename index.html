@@ -45,6 +45,7 @@
         <button id="reset-layout" class="secondary-button" type="button">恢复标准 BRT</button>
         <label for="dataset-select">树数据</label>
         <select id="dataset-select"></select>
+        <div id="fit-contours-option" hidden><label><input type="checkbox" id="fit-contours" checked /> 提交时按空隙调整侧枝</label></div>
         <div id="compare-controls" class="selection-controls" hidden>
           <button id="clear-compare" class="secondary-button" type="button">清除所有选择</button>
           <button id="detect-similar" type="button">全树寻找大范围近似结构并对齐</button>
@@ -123,6 +124,6 @@
       </aside>
     </main>
     <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
-    <script type="module" src="./main.js?v=next-round-1"></script>
+    <script type="module" src="./main.js?v=contour-fit-1"></script>
   </body>
 </html>

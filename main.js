@@ -8,7 +8,7 @@ import {
   listNodes,
   taskModes,
   updateIncrementalLayoutSession
-} from "./taskAwareLayout.js?v=cf861e45";
+} from "./taskAwareLayout.js?v=contour-fit-1";
 
 import { createFocusDisplay } from "./focusDisplay.js?v=soft-focus-2";
 import { updateFocusSurface } from "./focusSurface.js";
@@ -129,7 +129,8 @@ function resetPathControls() {
   pathHighlight = null;
   if (!isPathMode(state.mode)) return;
   const dataset = datasets[state.datasetId];
-  pathControls.reset(state.mode, listNodes(dataset.root), dataset.suggestedPaths);
+  const examples = state.mode === "pathPattern" ? dataset.suggestedPathPatterns ?? dataset.suggestedPaths : dataset.suggestedPaths;
+  pathControls.reset(state.mode, listNodes(dataset.root), examples);
 }
 
 function copyPointMap(source) {
@@ -334,6 +335,7 @@ function updateLegend() {
 }
 
 function updateControls() {
+  document.getElementById("fit-contours-option").hidden = state.mode !== "compare" && !isPathMode(state.mode);
   syncFocus();
   updateLegend();
   const { mode, compareRoots } = state;
@@ -534,6 +536,9 @@ function describeActions(actions) {
     return "无接受动作";
   }
   return actions.map((action) => {
+    if (action.family === "contour") return action.fitted.length
+      ? `为路径调整侧枝轮廓（${action.fitted.join("、")}）` : "沿目标路径调整接入位置";
+    if (action.family === "contourFit") return `按空隙调整 ${action.parentId} 的轮廓`;
     if (action.type === "joint") return `共同骨架/路径协同调整 (${action.changes.length} 项)`;
     if (action.type === "anchor") {
       return `${action.parentId}:α→${action.alpha.toFixed(2)}`;
@@ -726,7 +731,8 @@ function restorePreviousComparison() {
 }
 
 function runTask({ mode = state.mode, autoCompare = false, paths, patternOptions } = {}) {
-  const task = { mode, rootIds: [...state.compareRoots], paths, autoCompare, ...patternOptions };
+  const task = { mode, rootIds: [...state.compareRoots], paths, autoCompare, ...patternOptions,
+    fitContours: document.getElementById("fit-contours").checked };
   const currentFrame = captureCurrentFrame();
   const before = session.target;
   const nextAware = updateIncrementalLayoutSession(session, task);
@@ -755,6 +761,8 @@ function runTask({ mode = state.mode, autoCompare = false, paths, patternOptions
   if (nextAware.task.pattern && !nextAware.aware.report.region.editableParents.size) stop = "识别完成，本轮无需移动";
   else if (nested) stop = "子树重叠，仅高亮";
   else if (compare && !nextAware.task.valid) stop = "根下无可对齐的共同边，仅高亮";
+  else if (stop === "path-contour-fit") stop = "已按路径调整布局";
+  else if (stop === "contour-fit") stop = "已按选区间的空隙调整侧枝";
   else if (stop === "already-aligned") stop = "共同结构已对齐";
   elements["policy-stop"].textContent = stop;
   elements["policy-actions"].textContent = describeActions(nextAware.aware.report.acceptedActions);

@@ -283,6 +283,7 @@ export const datasets = {
     id: "shapeZoo",
     label: "默认",
     suggestedCompare: ["ZA", "ZB"],
+    suggestedPathPatterns: [["Z", "ZA-hornnn"], ["Z-right", "Z-antennannnnnn"]],
     description: "推荐比较 ZA 与 ZB：相同的梳齿/长颈骨架，但局部扇叶数量不同；比较 ZA 与 ZC 可作完全同构对照。另有深链和宽扇干扰。",
     root: createShapeZooTree()
   },
