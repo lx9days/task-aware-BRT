@@ -1,4 +1,4 @@
-import { compareGroupColors, compareSubtreeColors } from "../comparisonDiff.js";
+import { compareGroupColors, compareSubtreeColors, prepareLayoutGroups } from "../comparisonDiff.js";
 import assert from "node:assert/strict";
 import { buildLayout, datasets, summarizeTree } from "../layout.js";
 import {
@@ -168,6 +168,46 @@ for (const [nodeAId, nodeBId] of [["MA", "MB"], ["MA1", "MB1"]]) {
           assert.equal(edges.get(root + "-" + id), "compare-shared");
         }
       }
+    }
+  }
+}
+
+// A five-leaf fan in the other tree's comb must not steal the tail fan.
+{
+  const { index } = createIncrementalLayoutSession("shapeZoo");
+  const extra = new Set(["ZB-c1-6", "ZB-tip-3", "ZB-tip-4", "ZB-tip-5"]);
+  for (const [a, b] of [["ZB", "ZC"], ["ZC", "ZB"]]) {
+    const match = index.structureMatcher.match(a, b);
+    const [group] = prepareLayoutGroups(index, [match]);
+    const { nodes, edges } = compareGroupColors(index, [group]);
+    assert.equal(group.pairs.size, 29);
+    assert.equal(new Set(group.pairs.values()).size, 29);
+    const pairs = a === "ZB" ? group.pairs : new Map([...group.pairs].map(([x, y]) => [y, x]));
+    assert.equal(pairs.get("ZB-c1"), "ZC-c3");
+    assert.equal(pairs.get("ZB-c3"), "ZC-c1");
+    assert.equal(pairs.get("ZB-tip"), "ZC-tip");
+    assert.equal(group.layoutMatches.length, 29);
+    for (const marks of [nodes, edges]) {
+      assert.deepEqual(new Set([...marks].filter(([, color]) => color === "compare-different").map(([id]) => id)), extra);
+      assert.ok(!marks.has("Z-antenna"));
+    }
+    assert.equal(edges.size, nodes.size - 2);
+    assert.ok(!edges.has(a) && !edges.has(b));
+  }
+}
+
+// A complete motif at a different depth is still visible when the surrounding
+// branches do not match. Only the attachment differs, not its internal edges.
+{
+  const { index } = createIncrementalLayoutSession("fiveComparisons");
+  const [group] = prepareLayoutGroups(index, [index.structureMatcher.match("A5", "B5")]);
+  const { nodes, edges } = compareGroupColors(index, [group]);
+  for (const root of ["A5-M", "B5-M"]) {
+    assert.equal(nodes.get(root), "compare-different");
+    assert.equal(edges.get(root), "compare-different");
+    for (const id of index.subtreeNodes.get(root).slice(1)) {
+      assert.equal(nodes.get(id), "compare-shared");
+      assert.equal(edges.get(id), "compare-shared");
     }
   }
 }

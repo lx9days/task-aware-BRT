@@ -81,6 +81,24 @@ function checkPlacement(dataset, roots, task = {}) {
   return { session, before, improvement };
 }
 
+function checkStationaryContext(session, roots, previous) {
+  const selected = new Set(roots.flatMap(id => session.index.subtreeNodes.get(id)));
+  for (const id of session.index.preorder) {
+    if (!selected.has(id)) assert.deepEqual(session.target.get(id), previous.get(id), "unnecessary context motion: " + id);
+  }
+}
+
+// Screenshot regression: ZB and ZC have different parents. Both directions
+// of selection admit an approach without moving Z-right, Z-control, their
+// neighboring antenna/wing, or any other unselected node in the entire task.
+for (const roots of [["ZB", "ZC"], ["ZC", "ZB"]]) {
+  for (const fitContours of [true, false]) {
+    const placed = checkPlacement("shapeZoo", roots, { fitContours });
+    assert.ok(placed.improvement > 100);
+    checkStationaryContext(placed.session, roots, placed.session.initial);
+  }
+}
+
 const shapeRoots = ["ZB-comb", "ZB-tail"];
 const zoo = checkPlacement("shapeZoo", shapeRoots, { fitContours: true });
 for (const id of zoo.session.index.preorder) {
@@ -99,15 +117,26 @@ for (const roots of [["A", "B", "C"], ["A", "B", "C", "D"]]) {
   const placed = checkPlacement("multiComparisons", roots);
   assert.ok(Math.abs(placed.session.target.get("A").x - placed.before.get("A").x) > 1,
     "the first-selected reference should also be able to move into the comparison area");
+  checkStationaryContext(placed.session, roots, placed.before);
+  const root = placed.session.index.rootId;
+  assert.deepEqual(placed.session.policy.order.get(root), placed.session.index.nodeMap.get(root).children,
+    "do not reverse the selected roots or displace U for a marginal saving in this fixture");
 }
-// The selected roots are not siblings in this irregular tree.
-checkPlacement("mediumIrregular", ["MA1", "MB1"]);
+// Admitting distant ancestors must not discard a Pareto-superior local plan:
+// a small budget already brings these roots together without moving context.
+for (const [dataset, roots] of [["mediumIrregular", ["MA1", "MB1"]], ["fiveComparisons", ["A1-F", "B1-F"]]]) {
+  const local = run(dataset, roots, {}, { maxMovableNodes: 18 });
+  const full = checkPlacement(dataset, roots);
+  checkStationaryContext(full.session, roots, full.before);
+  const localSpan = rootSpan(local.session.target, roots);
+  assert.ok(localSpan < rootSpan(local.session.initial, roots) - local.session.config.minGap);
+  assert.ok(rootSpan(full.session.target, roots) <= localSpan + tolerance);
+}
 
 // Explicit anchored-only operation continues to stop on an already aligned pair.
 const pair = ["A1-F", "B1-F"];
 const old = run("fiveComparisons", pair, { placeSubtrees: false });
 assert.deepEqual(old.session.target, old.session.initial);
-checkPlacement("fiveComparisons", pair);
 
 // A fixed sibling order and partial precedence are both part of the input. An
 // intervening branch may move only within those constraints.
@@ -125,23 +154,32 @@ try {
     }
   }
 
-  // Each of these five-node subtrees has a single leaf on one side and a
-  // two-leaf fork on the other. With both forks facing inward, swapping the
-  // two *selected* blocks clears more space than any fixed-order compaction.
-  const arm = (id, mirrored) => {
-    const children = [{ id: id + "L" }, { id: id + "F", children: [{ id: id + "1" }, { id: id + "2" }] }];
+  // Mirrored forks can expose very different trade-offs. With one single
+  // leaf per arm, exchanging the roots saved just 19 units in the old solver
+  // but made both trees travel past each other. A second leaf makes the
+  // inward-facing contours wide enough for the same exchange to pay off.
+  const arm = (id, mirrored, leafCount) => {
+    const children = Array.from({ length: leafCount }, (_, i) => ({ id: id + "L" + i }));
+    children.push({ id: id + "F", children: [{ id: id + "1" }, { id: id + "2" }] });
     return { id, orderPolicy: "fixed", children: mirrored ? children.reverse() : children };
   };
-  let fixedSpan;
-  for (const orderPolicy of ["fixed", "free"]) {
-    datasets[fixture] = { id: fixture, root: { id: "R", orderPolicy, children: [arm("A", false), arm("B", true)] } };
-    const { session, aware } = run(fixture, ["A", "B"]);
-    checkDrawing(session, aware);
-    const span = rootSpan(session.target, ["A", "B"]);
-    if (orderPolicy === "fixed") fixedSpan = span;
-    else {
-      assert.ok(session.target.get("B").x < session.target.get("A").x);
-      assert.ok(span < fixedSpan - 1, "swapping the selected roots must improve their actual distance");
+  for (const leafCount of [1, 2]) {
+    let fixedSpan;
+    for (const orderPolicy of ["fixed", "free"]) {
+      datasets[fixture] = { id: fixture, root: { id: "R", orderPolicy, children: [
+        arm("A", false, leafCount), arm("B", true, leafCount)
+      ] } };
+      const { session, aware } = run(fixture, ["A", "B"]);
+      checkDrawing(session, aware);
+      const span = rootSpan(session.target, ["A", "B"]);
+      if (orderPolicy === "fixed") fixedSpan = span;
+      else if (leafCount === 1) {
+        assert.ok(session.target.get("A").x < session.target.get("B").x, "a marginal gain should not swap both roots");
+        assert.ok(Math.abs(fixedSpan - span) < tolerance);
+      } else {
+        assert.ok(session.target.get("B").x < session.target.get("A").x, "a beneficial swap should remain available");
+        assert.ok(fixedSpan - span > session.config.minGap, "swapping should give a visible distance gain");
+      }
     }
   }
 

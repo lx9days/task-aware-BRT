@@ -1,4 +1,4 @@
-import { comparisonForks, forkPlacements, rootDistances } from "./comparisonPlacement.js";
+import { comparisonForks, forkPlacements, placementMotion, rootDistances, slideSelectedRoots } from "./comparisonPlacement.js";
 import { sideAttachmentGoals, attachmentSlot, shiftInsideSlot } from "./pathSideSlots.js";
 import { comparisonSlots, comparisonWalls, slotIntrusion } from "./comparisonSlots.js";
 import { fitContourToSlot } from "./contourPacking.js";
@@ -2009,56 +2009,86 @@ function optimizeComparisonPlacement(problem, region) {
   const open = () => now() < deadline && result.evaluatedCount < config.maxCandidateEvaluationsPerEvent &&
     result.acceptedActions.length < config.maxAcceptedActions;
   const inside = new Set(roots.flatMap(id => index.subtreeNodes.get(id)));
+  const anchored = result.target, anchoredPolicy = result.policy;
+  const before = rootDistances(anchored, roots);
+  // No-op has zero gain and zero motion. Compare all alternatives against
+  // the same frame rather than accepting whichever ancestor is visited first.
+  let best = null;
+  function consider(points, orders, proposed) {
+    if (!open()) return;
+    result.evaluatedCount++;
+    const after = rootDistances(points, roots);
+    const gain = before.mean - after.mean;
+    if (gain < Math.max(1, config.minGap / 4) || after.span > before.span + config.numericTolerance) return;
+    const motion = placementMotion(points, anchored, inside);
+    const score = gain - 0.20 * motion.rms - 0.30 * motion.outsideRms;
+    if (score <= (best?.score ?? 0) + config.numericTolerance) return;
 
+    const changes = [];
+    let policy = anchoredPolicy;
+    for (const [parentId, order] of orders) {
+      if (!sameOrder(policy.order.get(parentId), order)) {
+        const reorder = { type: "reorder", parentId, order };
+        changes.push(reorder);
+        policy = applyAction(index, policy, reorder);
+      }
+      const attachment = attachmentPolicy(index, policy, points, parentId, config);
+      if (!attachment) return;
+      const edits = attachment.filter(edit => edit.type === "anchor"
+        ? Math.abs(edit.alpha - (policy.anchor.get(parentId) ?? 0.5)) > config.numericTolerance
+        : Math.abs(edit.gapExtra - getGapExtra(policy, edit.leftId, edit.rightId)) > config.numericTolerance);
+      changes.push(...edits);
+      policy = applyAction(index, policy, {type: "joint", changes: edits});
+    }
+    const local = { ...problem, region: { ...proposed, referencePositions: problem.prevPositions } };
+    if (!checkHardConstraints(index, points, policy, local.region, config).ok) return;
+    const original = evaluate(index, anchored, anchoredPolicy, local), loss = evaluate(index, points, policy, local);
+    if (compareShapeCost(loss) > compareShapeCost(original) + config.numericTolerance) return;
+    const parentIds = [...orders.keys()];
+    best = { points, policy, after, motion, score, proposed,
+      action: { type: "joint", family: "comparisonPlacement", parentId: parentIds[0], parentIds, changes } };
+  }
+
+  // Try the selected roots themselves together, before allowing any surrounding
+  // arm into the movement set. The two roots can be under different parents.
+  const selectedOnly = open()
+    ? slideSelectedRoots(index, anchored, anchoredPolicy, roots, inside, config.minGap)
+    : anchored;
+  if (selectedOnly !== anchored) {
+    let proposed = region;
+    const orders = new Map();
+    for (const root of roots) {
+      if (Math.abs(selectedOnly.get(root).x - anchored.get(root).x) <= config.numericTolerance) continue;
+      const parentId = index.parent.get(root);
+      proposed = placementRegion(index, proposed, parentId, new Set([root]), anchoredPolicy, config);
+      if (!proposed) break;
+      orders.set(parentId, anchoredPolicy.order.get(parentId));
+    }
+    if (proposed && orders.size) consider(selectedOnly, orders, proposed);
+  }
   for (const [parentId, selected] of forks) {
     if (!open()) break;
-    const proposed = placementRegion(index, region, parentId, selected, result.policy, config);
+    const proposed = placementRegion(index, region, parentId, selected, anchoredPolicy, config);
     if (!proposed) continue;
-    const local = { ...problem, region: { ...proposed, referencePositions: problem.prevPositions } };
-    const old = result.target, oldPolicy = result.policy;
-    const before = rootDistances(old, roots), beforeLoss = evaluate(index, old, oldPolicy, local);
     const variants = selected.size > 1
-      ? forkPlacements(index, old, oldPolicy, parentId, selected, config.minGap)
-      : approachOtherRoots(index, old, oldPolicy, parentId, selected, roots, config);
-    let best = null, tried = 0;
+      ? forkPlacements(index, anchored, anchoredPolicy, parentId, selected, config.minGap)
+      : approachOtherRoots(index, anchored, anchoredPolicy, parentId, selected, roots, config);
+    let tried = 0;
     for (const { points, order } of variants) {
-      if (!open() || tried >= config.maxCandidatesPerScan) break;
-      result.evaluatedCount++;
-      tried++;
-      const after = rootDistances(points, roots);
-      if (before.mean - after.mean < Math.max(1, config.minGap / 4) ||
-          after.span > before.span + config.numericTolerance) continue;
-      const reorders = sameOrder(oldPolicy.order.get(parentId), order) ? [] : [{ type: "reorder", parentId, order }];
-      const ordered = reorders.length ? applyAction(index, oldPolicy, reorders[0]) : oldPolicy;
-      const attachment = attachmentPolicy(index, ordered, points, parentId, config);
-      if (!attachment) continue;
-      const edits = attachment.filter(edit => edit.type === "anchor"
-        ? Math.abs(edit.alpha - (oldPolicy.anchor.get(parentId) ?? 0.5)) > config.numericTolerance
-        : Math.abs(edit.gapExtra - getGapExtra(oldPolicy, edit.leftId, edit.rightId)) > config.numericTolerance);
-      const action = { type: "joint", family: "comparisonPlacement", parentId, changes: [...reorders, ...edits] };
-      const policy = applyAction(index, oldPolicy, action);
-      if (!checkHardConstraints(index, points, policy, local.region, config).ok) continue;
-      const loss = evaluate(index, points, policy, local);
-      if (compareShapeCost(loss) > compareShapeCost(beforeLoss) + config.numericTolerance) continue;
-      // Distance is the placement objective. Use displacement only when two
-      // layouts offer effectively the same separation of the selected roots.
-      const tie = best && Math.abs(after.mean - best.after.mean) <= config.numericTolerance;
-      let displacement = 0;
-      for (const id of proposed.movableNodes) displacement += (points.get(id).x - old.get(id).x) ** 2;
-      if (!best || after.mean < best.after.mean - config.numericTolerance || (tie && displacement < best.displacement)) {
-        best = { points, policy, displacement, action, after };
-      }
+      if (!open() || tried++ >= config.maxCandidatesPerScan) break;
+      consider(points, new Map([[parentId, order]]), proposed);
     }
-    if (!best) continue;
-    result.beforePlacement ??= result.target;
+  }
+  if (best) {
+    result.beforePlacement = anchored;
     result.target = best.points;
     result.policy = best.policy;
     result.acceptedActions.push(best.action);
-    Object.assign(region, proposed);
-    const first = rootDistances(result.beforePlacement, roots);
-    result.placement = { rootIds: [...roots], parentId, spanBefore: first.span, spanAfter: best.after.span,
-      meanDistanceBefore: first.mean, meanDistanceAfter: best.after.mean,
-      movedOutsideSelection: diffChangedIds(index, result.beforePlacement, result.target).filter(id => !inside.has(id)) };
+    Object.assign(region, best.proposed);
+    result.placement = { rootIds: [...roots], parentId: best.action.parentId, parentIds: best.action.parentIds,
+      spanBefore: before.span, spanAfter: best.after.span, meanDistanceBefore: before.mean, meanDistanceAfter: best.after.mean,
+      motionRms: best.motion.rms, outsideMotionRms: best.motion.outsideRms, score: best.score,
+      movedOutsideSelection: diffChangedIds(index, anchored, result.target).filter(id => !inside.has(id)) };
   }
   if (result.beforePlacement) {
     result.changedIds = diffChangedIds(index, problem.prevPositions, result.target);

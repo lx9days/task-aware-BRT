@@ -8,7 +8,7 @@ import {
   listNodes,
   taskModes,
   updateIncrementalLayoutSession
-} from "./taskAwareLayout.js?v=subtree-placement-1";
+} from "./taskAwareLayout.js?v=subtree-comparison-2";
 
 import { createFocusDisplay } from "./focusDisplay.js?v=soft-focus-2";
 import { updateFocusSurface } from "./focusSurface.js";

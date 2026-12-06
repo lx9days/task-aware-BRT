@@ -1,3 +1,5 @@
+import { attachmentSlot, shiftInsideSlot } from "./pathSideSlots.js";
+
 // A fork owns only the arms which may participate in this comparison. Descendants
 // of each arm retain their drawing while the roots and the intervening background
 // are placed together. All horizontal lengths here are in layout coordinates.
@@ -61,6 +63,51 @@ function ordersForInterval(interval, selected, fixed) {
     }
   }
   return alternatives;
+}
+
+// Candidate with every background coordinate pinned, including both parents
+// when the selected roots lie on different arms. Hold the parent between its
+// outside children; extra room at a selected/selected boundary separates the
+// two colored silhouettes, while a background neighbor needs normal clearance.
+export function slideSelectedRoots(index, points, policy, roots, inside, minGap) {
+  const center = roots.reduce((sum, id) => sum + points.get(id).x, 0) / roots.length;
+  const sorted = [...roots].sort((a, b) =>
+    Math.abs(points.get(b).x - center) - Math.abs(points.get(a).x - center));
+  let current = points;
+  for (let pass = 0; pass < 2; pass++) {
+    for (const root of sorted) {
+      const parent = index.parent.get(root), children = policy.order.get(parent);
+      const x = current.get(root).x, parentX = current.get(parent).x;
+      let desired = center - x;
+      if (root === children[0]) desired = Math.min(desired, parentX - x);
+      if (root === children.at(-1)) desired = Math.max(desired, parentX - x);
+      if (Math.abs(desired) < 1e-6) continue;
+      const slot = attachmentSlot(index, current, root, minGap);
+      const radius = index.nodeMap.get(parent).width / 2;
+      for (const row of slot.values()) {
+        if (inside.has(row.leftId)) row.left += radius;
+        if (inside.has(row.rightId)) row.right -= radius;
+      }
+      const slide = shiftInsideSlot(index, current, root, slot, desired);
+      if (slide && Math.sign(slide.shift) === Math.sign(desired) && Math.abs(slide.shift) <= Math.abs(desired) + 1e-6) {
+        current = slide.moved;
+      }
+    }
+  }
+  return current;
+}
+
+// Express all displacement in the same units as inter-root distance. The
+// fixed denominator is the size of the selection: distant stationary nodes
+// never dilute the price of moving a large background arm through the canvas.
+export function placementMotion(points, baseline, inside) {
+  let allSquared = 0, outsideSquared = 0;
+  for (const [id, point] of points) {
+    const dx = point.x - baseline.get(id).x;
+    allSquared += dx * dx;
+    if (!inside.has(id)) outsideSquared += dx * dx;
+  }
+  return { rms: Math.sqrt(allSquared / inside.size), outsideRms: Math.sqrt(outsideSquared / inside.size) };
 }
 
 // Pack just the contiguous slice from the first to last selected arm. Clamp

@@ -60,20 +60,6 @@ function matchShapes(index, idsA, idsB, matches) {
   if (!children(rootA).length || !children(rootB).length) return pairs;
   bind(rootA, rootB);
 
-  // A distinctive intact branch can move to another parent. Match such a
-  // branch across the two trees before accepting approximate skeleton pairs.
-  const left = groupBy(idsA, shape), right = groupBy(idsB, shape);
-  const bySize = [...left.keys()].sort((a, b) =>
-    index.subtreeNodes.get(left.get(b)[0]).length - index.subtreeNodes.get(left.get(a)[0]).length);
-  for (const key of bySize) {
-    if (!right.has(key) || !children(left.get(key)[0]).length) continue;
-    // Binding a larger intact branch can disambiguate formerly repeated
-    // smaller shapes by consuming their other occurrences.
-    const availableA = left.get(key).filter(id => !pairs.has(id));
-    const availableB = right.get(key).filter(id => !used.has(id));
-    if (availableA.length === 1 && availableB.length === 1) bindExact(availableA[0], availableB[0]);
-  }
-
   // An approximate pair must have a corresponding path to at least one
   // leaf on both sides. Pairing a leaf with a fork by itself is no evidence.
   const supported = new Set();
@@ -89,6 +75,20 @@ function matchShapes(index, idsA, idsB, matches) {
       if (shape(a) === shape(b)) bindExact(a, b);
       else bind(a, b);
     }
+  }
+  if (pairs.size === idsA.length || used.size === idsB.length) return pairs;
+
+  // Search for intact structures at different attachment points only in the
+  // still-unpaired portions. A matching fan elsewhere must never take a fan
+  // away from a corresponding parent that already has a supported match.
+  const left = groupBy(idsA, shape), right = groupBy(idsB, shape);
+  const bySize = [...left.keys()].sort((a, b) =>
+    index.subtreeNodes.get(left.get(b)[0]).length - index.subtreeNodes.get(left.get(a)[0]).length);
+  for (const key of bySize) {
+    if (!right.has(key) || !children(left.get(key)[0]).length) continue;
+    const availableA = left.get(key).filter(id => index.subtreeNodes.get(id).every(n => !pairs.has(n)));
+    const availableB = right.get(key).filter(id => index.subtreeNodes.get(id).every(n => !used.has(n)));
+    if (availableA.length === 1 && availableB.length === 1) bindExact(availableA[0], availableB[0]);
   }
   if (pairs.size === 1) pairs.clear(); // Root selection alone does not establish a common structure.
   return pairs;
