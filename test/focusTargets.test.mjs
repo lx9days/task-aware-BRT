@@ -25,10 +25,37 @@ const compare = createIncrementalLayoutSession("multiComparisons");
     expectOnly(resolveFocusTargets(compare.index, { mode: "compare", task, compareRoots: ["U"] }).focusIds, expected);
   }
   const extra = resolveFocusTargets(compare.index, { mode: "compare", task, inspectId: "U" });
-  for (const id of [...expected, ...compare.index.subtreeNodes.get("U")]) assert.ok(extra.focusIds.has(id));
+  expectOnly(extra.focusIds, compare.index.subtreeNodes.get("U"));
+  assert.ok(expected.every(id => extra.contextIds.has(id)));
+  const partial = resolveFocusTargets(compare.index, { mode: "compare", task, inspectId: "B-P" });
+  expectOnly(partial.focusIds, ["A-P", "B-P", "C-P"].flatMap(id => compare.index.subtreeNodes.get(id)));
+  expectOnly(partial.peerIds, ["A-P", "C-P"]);
+  const unique = resolveFocusTargets(compare.index, { mode: "compare", task, inspectId: "D-X" });
+  expectOnly(unique.focusIds, compare.index.subtreeNodes.get("D-X"));
+  assert.match(unique.description, /未找到对应/);
+  assert.equal(unique.peerIds.size, 0);
   const empty = resolveFocusTargets(compare.index, { mode: "trace", task });
   assert.equal(empty.focusIds.size + empty.contextIds.size, 0);
   expectOnly(resolveFocusTargets(compare.index, { inspectId: "B" }).focusIds, compare.index.subtreeNodes.get("B"));
+}
+
+{
+  const session = createIncrementalLayoutSession("shapeZoo");
+  const mode = "compare";
+  const run = options => updateIncrementalLayoutSession(session, { mode, ...options }).task;
+  const inspected = (task, inspectId) => resolveFocusTargets(session.index, { mode, task, inspectId });
+  const task = run({rootIds: ["ZB", "ZC"]});
+  const branch = inspected(task, "ZC-c3");
+  expectOnly(branch.peerIds, ["ZB-c1"]);
+  expectOnly(branch.focusIds, ["ZB-c1", "ZC-c3"].flatMap(id => session.index.subtreeNodes.get(id)));
+  const overlap = inspected(run({rootIds: ["ZB", "ZB-c1"]}), "ZB-c1");
+  expectOnly(overlap.peerIds, []);
+  assert.match(overlap.description, /重叠/);
+  const auto = run({ autoCompare: true });
+  assert.ok(auto.compare.groups.length > 1);
+  for (const {rootA, rootB} of auto.compare.groups) {
+    expectOnly(inspected(auto, rootB).peerIds, [rootA]);
+  }
 }
 
 for (const [mode, dataset] of [["trace", "pathTraceCase"], ["pathRelation", "pathRelationCase"], ["pathPattern", "pathPatternCase"]]) {
@@ -45,6 +72,9 @@ for (const [mode, dataset] of [["trace", "pathTraceCase"], ["pathRelation", "pat
     const focused = targets("V");
     expectOnly(focused.focusIds, ["L", "V", "A"]);
     assert.ok(focused.contextIds.has("T"));
+    const outside = targets("U");
+    expectOnly(outside.focusIds, session.index.subtreeNodes.get("U"));
+    assert.ok(outside.contextIds.has("V"));
   } else if (mode === "pathRelation") {
     const { focusIds, contextIds } = targets();
     for (const id of ["S", "J", "K", "Q", "E", "Y", "Z"]) assert.ok(focusIds.has(id));
@@ -55,11 +85,13 @@ for (const [mode, dataset] of [["trace", "pathTraceCase"], ["pathRelation", "pat
       const { focusIds, contextIds } = targets(inspectId);
       for (const id of ["A1", "B1", "C1", "AH1", "BG1", "CH1"]) assert.ok(focusIds.has(id));
       assert.ok(contextIds.has("C3"));
+      assert.match(targets(inspectId).description, /第 1 步/);
       assert.ok(!focusIds.has("BX"));
       assert.ok(!focusIds.has("U"));
     }
     // The additional B-side leaf belongs to the comparison just as the shared forks do.
     assert.ok(targets("C2").focusIds.has("BX"));
+    expectOnly(targets("U").focusIds, session.index.subtreeNodes.get("U"));
   }
 }
 
@@ -77,6 +109,9 @@ for (const mode of ["patternSearch", "patternOutlier"]) {
     assert.ok(targets.contextIds.has("P") && !targets.focusIds.has("U"));
   }
   const highlight = buildSearchHighlight(patterns.index, task.pattern);
+  const searched = resolveFocusTargets(patterns.index, { mode, task, inspectId: "DF" });
+  expectOnly(searched.peerIds, ["D"]);
+  assert.match(searched.description, /近似子树 D/);
   assert.equal(highlight.nodeClasses.get("B"), "pattern-exact pattern-root");
   assert.equal(highlight.nodeClasses.get("DF"), "pattern-similar");
   assert.equal(highlight.edgeClasses.get("DF"), "pattern-similar");

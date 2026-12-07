@@ -15,7 +15,7 @@ function classTokens(classes) {
   return tokens;
 }
 
-export function renderTreeLegend(mode, highlight, hasSelection) {
+export function renderTreeLegend(mode, highlight, hasSelection, inspecting, hasPeers) {
   const list = document.querySelector("#tree-legend ul");
   const template = document.getElementById("legend-symbol");
   const items = document.createDocumentFragment();
@@ -25,6 +25,13 @@ export function renderTreeLegend(mode, highlight, hasSelection) {
     const icon = template.content.firstElementChild.cloneNode(true);
     const node = icon.querySelector("g");
     const edge = icon.querySelector("path");
+    if (nodeClass === "inspect-anchor" || nodeClass === "inspect-peer") {
+      const ring = document.createElementNS("http://www.w3.org/2000/svg", "ellipse");
+      for (const [key, value] of Object.entries({ cx: 14, cy: 9, rx: 8, ry: 8, class: "inspection-ring" })) {
+        ring.setAttribute(key, value);
+      }
+      node.prepend(ring);
+    }
     if (nodeClass === null) node.remove();
     else node.setAttribute("class", ("tree-node " + nodeClass).trimEnd());
     if (edgeClass === null) edge.remove();
@@ -80,5 +87,7 @@ export function renderTreeLegend(mode, highlight, hasSelection) {
       }
     }
   }
+  if (inspecting) add("点选位置", "inspect-anchor", null);
+  if (hasPeers) add("关联位置", "inspect-peer", null);
   list.replaceChildren(items);
 }

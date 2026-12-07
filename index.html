@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Task-aware BRT 树布局实验</title>
-    <link rel="stylesheet" href="./style.css?v=search-hits-1" />
+    <link rel="stylesheet" href="./style.css?v=inspect-1" />
   </head>
   <body>
     <header class="page-header">
@@ -20,8 +20,9 @@
             <legend>注意力增强</legend>
             <label><input type="checkbox" id="focus-zoom" checked /> 局部放大</label>
             <label><input type="checkbox" id="focus-dim" checked /> 淡化背景</label>
-            <label>查看焦点 <select id="focus-node"></select></label>
-            <button id="focus-pick" type="button" aria-pressed="false">在图上选焦点</button>
+            <label>查看节点 <select id="focus-node"></select></label>
+            <button id="focus-pick" type="button" aria-controls="aware-tree">点选查看</button>
+            <button id="focus-back" type="button" aria-controls="aware-tree" hidden>返回任务视图</button>
             <span id="focus-status" role="status"></span>
             <span id="layout-stage-field" hidden>
               <label>同倍率对照
@@ -134,6 +135,6 @@
       </aside>
     </main>
     <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
-    <script type="module" src="./main.js?v=search-hits-1"></script>
+    <script type="module" src="./main.js?v=inspect-1"></script>
   </body>
 </html>

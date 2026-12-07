@@ -456,16 +456,19 @@ body { font-family: system-ui, "Microsoft YaHei", sans-serif; }
 #aware-tree .edge:is(.pattern-candidate, .pattern-reference, .pattern-exact, .pattern-similar) {
   vector-effect: non-scaling-stroke; stroke-width: 1.6;
 }
-#aware-tree .tree-node.search-inspected > circle {
-  vector-effect: non-scaling-stroke; stroke-width: 3;
+.tree-node .inspection-ring {
+  fill: none; stroke: #263947; stroke-width: 2; vector-effect: non-scaling-stroke;
 }
-#aware-tree .tree-node.search-inspected > text { font-weight: 700; text-decoration: underline; }
+.tree-node.inspect-peer .inspection-ring { stroke-width: 1.5; stroke-dasharray: 3 2; }
+#aware-tree .inspect-anchor > text, #aware-tree .inspect-peer > text { font-weight: 700; }
+#aware-tree .inspect-anchor > text { text-decoration: underline; }
+#aware-tree.is-inspecting .tree-node { cursor: crosshair; }
 
 .focus-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; min-width: 0; margin: 0 0 12px; padding: 6px 10px 9px; border: 1px solid var(--border); }
 .focus-tools legend { padding: 0 4px; font-size: 13px; font-weight: 600; }
 .focus-tools label { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; }
 .focus-tools select, .focus-tools button { font: inherit; font-size: 13px; max-width: 15em; }
-.focus-tools button[aria-pressed="true"] { background: var(--text); color: white; }
+.focus-tools #focus-back { background: var(--text); color: white; }
 #focus-status { font-size: 12px; color: var(--muted); }
 
 /* Paint the focus sheen inside the semantic circle and let clicks reach it. */

@@ -1,4 +1,4 @@
-import { renderTreeLegend } from "./treeLegend.js?v=search-hits-1";
+import { renderTreeLegend } from "./treeLegend.js?v=inspect-1";
 import { createPatternControls, isPatternMode } from "./patternControls.js?v=search-hits-1";
 import { createPathControls, isPathMode, previewPathPattern, showPathAnalysis } from "./pathControls.js?v=comparison-rules-3";
 import { compareGroupColors } from "./comparisonDiff.js?v=comparison-rules-3";
@@ -11,8 +11,9 @@ import {
 } from "./taskAwareLayout.js?v=comparison-rules-3";
 
 import { createFocusDisplay } from "./focusDisplay.js?v=comparison-rules-3";
-import { updateFocusSurface } from "./focusSurface.js";
-import { resolveFocusTargets } from "./focusTargets.js?v=search-hits-1";
+import { updateFocusSurface } from "./focusSurface.js?v=inspect-1";
+import { resolveFocusTargets } from "./focusTargets.js?v=inspect-1";
+import { inspectionCamera } from "./inspectionViewport.js";
 
 const d3 = window.d3;
 const elements = Object.fromEntries([
@@ -21,7 +22,7 @@ const elements = Object.fromEntries([
   "policy-alignment", "policy-objective", "policy-stop", "policy-actions",
   "policy-region", "selection-note", "aware-tree",
   "compare-hint", "run-compare", "aware-metrics", "aware-description", "reset-layout",
-  "layout-stage", "layout-stage-field", "reset-view", "focus-node", "focus-zoom", "focus-dim", "focus-pick", "focus-status"
+  "layout-stage", "layout-stage-field", "reset-view", "focus-node", "focus-zoom", "focus-dim", "focus-pick", "focus-back", "focus-status"
 ].map((id) => [id, document.getElementById(id)]));
 
 const compareSelects = ["a", "b", "c", "d"].map(slot => document.getElementById("compare-" + slot));
@@ -40,9 +41,51 @@ let focusFrame = 0;
 let focusTask = null;
 let pickingFocus = false;
 
-function clearInspection() {
+let inspectionId = null;
+let focusTargets;
+let cameraBeforeInspection = null;
+let cameraMotion = null;
+const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+
+function cameraSnapshot() {
+  const { tx, ty, scale, userInteracted } = getViewport(elements["aware-tree"]);
+  return { tx, ty, scale, userInteracted };
+}
+
+function startCameraMotion(restore = null) {
+  cameraMotion = { from: cameraSnapshot(), start: performance.now(), restore };
+}
+
+function clearInspection(animate = false) {
   pickingFocus = false;
+  inspectionId = null;
   elements["focus-node"].value = "";
+  if (cameraBeforeInspection) {
+    if (animate) startCameraMotion(cameraBeforeInspection);
+    else Object.assign(getViewport(elements["aware-tree"]), cameraBeforeInspection);
+  } else if (!animate && cameraMotion?.restore) {
+    Object.assign(getViewport(elements["aware-tree"]), cameraMotion.restore);
+  }
+  if (!animate) cameraMotion = null;
+  cameraBeforeInspection = null;
+}
+
+function inspectNode(id) {
+  cameraBeforeInspection ??= cameraMotion?.restore ?? cameraSnapshot();
+  startCameraMotion();
+  pickingFocus = true;
+  inspectionId = id;
+  elements["focus-node"].value = id;
+  syncFocus();
+  redrawCanvas();
+}
+
+function leaveInspection() {
+  const restoreButtonFocus = document.activeElement === elements["focus-back"];
+  clearInspection(true);
+  syncFocus();
+  redrawCanvas();
+  if (restoreButtonFocus) elements["focus-pick"].focus({ preventScroll: true });
 }
 
 function clearTaskFocus() {
@@ -82,28 +125,27 @@ function focusOptions() {
 
 function syncFocus() {
   const opts = focusOptions();
-  const enabled = opts.zoom || opts.dim;
-  const inspectId = elements["focus-node"].value || null;
-  const targets = resolveFocusTargets(session.index, {
-    mode: state.mode, task: focusTask, inspectId
+  focusTargets = resolveFocusTargets(session.index, {
+    mode: state.mode, task: focusTask, inspectId: inspectionId
   });
-  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  focusDisplay.configure(targets, opts, reducedMotion ? 0 : 500);
-  if (!enabled) pickingFocus = false;
-  elements["focus-node"].disabled = !enabled;
-  elements["focus-pick"].disabled = !enabled;
-  elements["focus-pick"].textContent = pickingFocus ? "结束选焦点" : "在图上选焦点";
-  elements["focus-pick"].setAttribute("aria-pressed", String(pickingFocus));
-  elements["focus-status"].textContent = !enabled ? "原比例、原透明度" : pickingFocus
-    ? "点选树节点查看，再点按钮结束选焦点。"
-    : inspectId ? "查看 " + inspectId : targets.focusIds.size ? "跟随已提交的任务" : "提交任务后自动聚焦，也可手动查看";
+  focusDisplay.configure(focusTargets, opts, reduceMotion.matches ? 0 : 500);
+  elements["focus-pick"].hidden = pickingFocus;
+  elements["focus-back"].hidden = !pickingFocus;
+  elements["focus-back"].textContent = inspectionId ? "返回任务视图" : "取消点选";
+  elements["aware-tree"].classList.toggle("is-inspecting", pickingFocus);
+  let status = focusTargets.focusIds.size ? "跟随已提交的任务" : "提交任务后自动聚焦，也可手动查看";
+  if (pickingFocus) status = inspectionId
+    ? focusTargets.description + " · 再点此节点或按 Esc 返回"
+    : "点一个节点查看，再点空白处或按 Esc 取消";
+  elements["focus-status"].textContent = status;
+  updateLegend();
 }
 
 const pathControls = createPathControls({
   fillChoices: choices,
   onEdit(pairs) {
     showDraft();
-    pickingFocus = false;
+    clearInspection();
     syncFocus();
     pathHighlight = state.mode === "pathPattern" ? previewPathPattern(session.index, pairs) : null;
     elements["selection-note"].textContent = "路径端点已更新，等待运行。";
@@ -119,7 +161,7 @@ const patternControls = createPatternControls({
   fillChoices: choices,
   onEdit() {
     showDraft();
-    pickingFocus = false;
+    clearInspection();
     syncFocus();
     patternHighlight = null;
     elements["selection-note"].textContent = "条件已更新，等待运行。";
@@ -128,31 +170,7 @@ const patternControls = createPatternControls({
   },
   onRun(patternOptions) { runTask({ patternOptions }); },
   locate(id) {
-    const svg = elements["aware-tree"];
-    const camera = getViewport(svg);
-    const box = svg.viewBox.baseVal;
-    const opts = focusOptions();
-    let point = session.target.get(id);
-    if (opts.zoom || opts.dim) {
-      elements["focus-node"].value = id;
-      syncFocus();
-      redrawCanvas();
-      if (state.mode !== "patternSearch") return;
-
-      // A visible search hit only needs a marker. Pan to offscreen hits at the current scale.
-      const located = svg.querySelector(".search-inspected");
-      if (!located) return;
-      const transform = located.transform.baseVal.getItem(0).matrix;
-      point = { x: transform.e, y: transform.f };
-      const x = point.x * camera.scale + camera.tx, y = point.y * camera.scale + camera.ty;
-      if (x >= 0 && x <= box.width && y >= 0 && y <= box.height) return;
-    } else {
-      camera.scale = Math.max(camera.scale, 0.7);
-    }
-    camera.tx = box.width / 2 - point.x * camera.scale;
-    camera.ty = box.height / 2 - point.y * camera.scale;
-    camera.userInteracted = true;
-    applyViewportTransform(svg);
+    inspectNode(id);
   }
 });
 
@@ -249,6 +267,7 @@ function installPanZoom(svgElement) {
 
   svgElement.addEventListener("wheel", (event) => {
     event.preventDefault();
+    cameraMotion = null;
     const current = getViewport(svgElement);
     if (!current.initialized) {
       return;
@@ -295,6 +314,7 @@ function installPanZoom(svgElement) {
     if (deltaX === 0 && deltaY === 0) {
       return;
     }
+    cameraMotion = null;
     current.tx += deltaX;
     current.ty += deltaY;
     current.lastPointerX = event.clientX;
@@ -369,13 +389,13 @@ function subtreesOverlap(a, b) {
 
 function updateLegend() {
   const highlight = patternHighlight ?? pathHighlight ?? comparisonHighlight;
-  renderTreeLegend(state.mode, highlight, !highlight && highlightedNodes().size > 0);
+  renderTreeLegend(state.mode, highlight, !highlight && highlightedNodes().size > 0,
+    inspectionId != null, inspectionId != null && focusTargets.peerIds.size > 0);
 }
 
 function updateControls() {
   document.getElementById("fit-contours-option").hidden = state.mode !== "compare" && !isPathMode(state.mode);
   syncFocus();
-  updateLegend();
   const { mode, compareRoots } = state;
   elements["aware-tree"].parentElement.dataset.task = mode;
   const count = compareRoots.length;
@@ -488,9 +508,8 @@ function nodeClass(id, selected) {
   if (selected.has(id)) classes.push("selected");
   const color = patternHighlight?.nodeClasses.get(id) ?? pathHighlight?.nodeClasses.get(id) ?? comparisonHighlight?.nodeClasses.get(id);
   if (color) classes.push(color);
-  if (state.mode === "patternSearch" && patternHighlight && id === elements["focus-node"].value) {
-    classes.push("search-inspected");
-  }
+  if (id === inspectionId) classes.push("inspect-anchor");
+  else if (inspectionId && focusTargets.peerIds.has(id)) classes.push("inspect-peer");
   return classes.join(" ");
 }
 
@@ -667,9 +686,8 @@ function describeRegion(report) {
 function handleNodeSelection(svgElement, node) {
   if (isSuppressedClick(svgElement)) return;
   if (pickingFocus) {
-    elements["focus-node"].value = node.id;
-    syncFocus();
-    redrawCanvas();
+    if (node.id === inspectionId) leaveInspection();
+    else inspectNode(node.id);
     return;
   }
   if (isPatternMode(state.mode)) {
@@ -714,6 +732,27 @@ function edgeOpacity(edge) {
   return Math.min(edge.source.viewOpacity ?? 1, edge.target.viewOpacity ?? 1);
 }
 
+// Frame an inspection against its entry view. Switching nodes cannot compound the zoom.
+function updateInspectionCamera(svg, layout) {
+  if (!cameraMotion) return;
+  const { from, restore, start } = cameraMotion;
+  const width = Math.max(svg.clientWidth, 320), height = Math.max(svg.clientHeight, 440);
+  const destination = restore ?? inspectionCamera(layout.nodes, focusTargets.focusIds,
+    { width, height }, cameraBeforeInspection, {
+      allowMagnify: focusOptions().zoom && state.mode !== "patternSearch"
+    });
+  const t = reduceMotion.matches ? 1 : Math.min(1, (performance.now() - start) / 450);
+  const eased = t * t * (3 - 2 * t);
+  const camera = getViewport(svg);
+  for (const key of ["scale", "tx", "ty"]) {
+    camera[key] = t === 1 ? destination[key] : from[key] + (destination[key] - from[key]) * eased;
+  }
+  if (t === 1 && (restore || (!focusDisplay.animating && !animation))) {
+    if (restore) camera.userInteracted = restore.userInteracted;
+    cameraMotion = null;
+  }
+}
+
 function draw(svgElement, layout, opacity = 1) {
   // Review only the coordinates. Use the same camera, task colours and focus
   // projection as the final result, and keep the live solver session intact.
@@ -725,7 +764,8 @@ function draw(svgElement, layout, opacity = 1) {
   }
   ensureViewport(svgElement, layout);
   layout = focusDisplay.project(layout);
-  if (focusDisplay.animating && !animation && !focusFrame) {
+  updateInspectionCamera(svgElement, layout);
+  if ((focusDisplay.animating || cameraMotion) && !animation && !focusFrame) {
     focusFrame = requestAnimationFrame(() => {
       focusFrame = 0;
       if (!animation) redrawCanvas();
@@ -962,7 +1002,6 @@ elements["compare-count"].addEventListener("change", () => {
   clearTaskFocus();
   showDraft();
   const count = Number(elements["compare-count"].value);
-  pickingFocus = false;
   state.compareRoots = Array.from({ length: count }, (_, i) => state.compareRoots[i] ?? null);
   comparisonHighlight = null;
   updateControls();
@@ -975,7 +1014,7 @@ compareSelects.forEach((select, i) => {
     hideLayoutStages();
     if (id) restorePreviousComparison();
     comparisonHighlight = null;
-    pickingFocus = false;
+    clearInspection();
     state.compareRoots[i] = id;
     showDraft();
     updateControls();
@@ -1020,26 +1059,45 @@ elements["layout-stage"].addEventListener("change", () => {
   elements["aware-description"].textContent = describeResult(latestAware.task.mode, latestAware.aware.report, stage);
   redrawCanvas();
 });
-for (const name of ["focus-zoom", "focus-dim", "focus-node"]) {
+for (const name of ["focus-zoom", "focus-dim"]) {
   elements[name].addEventListener("change", () => {
-    pickingFocus = false;
+    if (inspectionId && name === "focus-zoom") startCameraMotion();
     syncFocus();
     redrawCanvas();
   });
 }
-// An explicit endpoint picker returns canvas clicks to the task.
+elements["focus-node"].addEventListener("change", event => {
+  if (event.target.value) inspectNode(event.target.value);
+  else leaveInspection();
+});
 document.getElementById("path-rows").addEventListener("click", event => {
-  if (pickingFocus && event.target.closest("button[data-path-index]")) {
-    pickingFocus = false;
-    syncFocus();
-  }
+  if (pickingFocus && event.target.closest("button[data-path-index]")) leaveInspection();
 });
 elements["focus-pick"].addEventListener("click", () => {
-  pickingFocus = !pickingFocus;
+  pickingFocus = true;
   syncFocus();
+  elements["focus-back"].focus({ preventScroll: true });
+});
+elements["focus-back"].addEventListener("click", leaveInspection);
+document.addEventListener("keydown", event => {
+  if (pickingFocus && event.key === "Escape" && !event.isComposing) {
+    event.preventDefault();
+    leaveInspection();
+  }
+});
+elements["aware-tree"].addEventListener("click", event => {
+  if (pickingFocus && !isSuppressedClick(elements["aware-tree"]) &&
+      !event.target.closest(".tree-node, .edge")) leaveInspection();
 });
 window.addEventListener("resize", () => {
   resetAllViewports();
+  cameraMotion = null;
+  if (inspectionId) {
+    // Keep the inspected node when the canvas resizes. Return to the new fitted view.
+    ensureViewport(elements["aware-tree"], latestAware.aware);
+    cameraBeforeInspection = cameraSnapshot();
+    startCameraMotion();
+  }
   redrawCanvas();
 });
 loadNodeChoices();

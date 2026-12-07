@@ -36,7 +36,31 @@ function glazeGradient(svg) {
   return id;
 }
 
+const inspectionRings = new WeakMap();
+
+function updateInspectionRing(group, node) {
+  let ring = inspectionRings.get(group);
+  if (!group.classList.contains("inspect-anchor") && !group.classList.contains("inspect-peer")) {
+    if (ring) {
+      ring.remove();
+      inspectionRings.delete(group);
+    }
+    return;
+  }
+  if (!ring) {
+    ring = document.createElementNS(SVG, "ellipse");
+    ring.setAttribute("class", "inspection-ring");
+    ring.setAttribute("aria-hidden", "true");
+    group.prepend(ring);
+    inspectionRings.set(group, ring);
+  }
+  const radius = node.radius + 8;
+  ring.setAttribute("rx", radius);
+  ring.setAttribute("ry", radius);
+}
+
 export function updateFocusSurface(group, node) {
+  updateInspectionRing(group, node);
   const strength = Math.max(0, Math.min(1, node.viewGlaze || 0));
   let surface = surfaces.get(group);
   if (!surface) {
