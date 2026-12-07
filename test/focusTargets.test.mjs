@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { buildSearchHighlight } from "../patternHighlight.js";
 import { resolveFocusTargets } from "../focusTargets.js";
 import { createIncrementalLayoutSession, updateIncrementalLayoutSession } from "../taskAwareLayout.js";
 import { datasets } from "../layout.js";
@@ -69,11 +70,50 @@ for (const mode of ["patternSearch", "patternOutlier"]) {
 {
   const mode = "patternSearch";
   const { task } = updateIncrementalLayoutSession(patterns, { mode, referenceId: "A", kind: "similar", threshold: 0.8 });
-  const overview = resolveFocusTargets(patterns.index, { mode, task });
-  expectOnly(overview.focusIds, patterns.index.subtreeNodes.get("A"));
-  for (const id of ["B", "C", "D"]) assert.ok(overview.contextIds.has(id));
-  const candidate = resolveFocusTargets(patterns.index, { mode, task, inspectId: patterns.index.subtreeNodes.get("D").at(-1) });
-  expectOnly(candidate.focusIds, ["A", "D"].flatMap(id => patterns.index.subtreeNodes.get(id)));
+  const matches = ["A", "B", "C", "D"].flatMap(id => patterns.index.subtreeNodes.get(id));
+  for (const inspectId of [undefined, "D", "DF"]) {
+    const targets = resolveFocusTargets(patterns.index, { mode, task, inspectId });
+    expectOnly(targets.focusIds, matches);
+    assert.ok(targets.contextIds.has("P") && !targets.focusIds.has("U"));
+  }
+  const highlight = buildSearchHighlight(patterns.index, task.pattern);
+  assert.equal(highlight.nodeClasses.get("B"), "pattern-exact pattern-root");
+  assert.equal(highlight.nodeClasses.get("DF"), "pattern-similar");
+  assert.equal(highlight.edgeClasses.get("DF"), "pattern-similar");
+  assert.ok(!highlight.edgeClasses.has("D"));
+}
+{
+  // The two-leaf fork in the default demo occurs eight times including the reference.
+  const session = createIncrementalLayoutSession("shapeZoo");
+  const mode = "patternSearch";
+  const { task } = updateIncrementalLayoutSession(session, { mode, referenceId: "ZA-c1", kind: "exact" });
+  const highlight = buildSearchHighlight(session.index, task.pattern);
+  const roots = ["ZA-c1", "ZA-eyes", "ZA-tip", "ZB-c3", "ZB-eyes", "ZC-c1", "ZC-eyes", "ZC-tip"];
+  const targets = resolveFocusTargets(session.index, { mode, task });
+  expectOnly(targets.focusIds, roots.flatMap(root => session.index.subtreeNodes.get(root)));
+  expectOnly(new Set(highlight.nodeClasses.keys()), targets.focusIds);
+  assert.equal(highlight.edgeClasses.size, 16);
+  for (const root of roots) assert.ok(!highlight.edgeClasses.has(root));
+}
+{
+  const mode = "patternSearch";
+  const { task } = updateIncrementalLayoutSession(patterns, { mode });
+  const highlight = buildSearchHighlight(patterns.index, task.pattern);
+  const roots = task.pattern.examples.flatMap(example => example.ids);
+  const expected = roots.flatMap(root => patterns.index.subtreeNodes.get(root));
+  expectOnly(resolveFocusTargets(patterns.index, { mode, task }).focusIds, expected);
+  assert.equal(highlight.nodeClasses.get("AF"), "pattern-candidate pattern-root");
+  assert.equal(highlight.edgeClasses.get("AF"), "pattern-candidate");
+  assert.ok(!highlight.nodeClasses.has("P"));
+}
+{
+  const mode = "patternSearch";
+  const { task } = updateIncrementalLayoutSession(patterns, { mode, referenceId: "A", kind: "similar", threshold: 0.48 });
+  const highlight = buildSearchHighlight(patterns.index, task.pattern);
+  assert.ok(!task.pattern.alignedIds.includes("AF"));
+  assert.equal(highlight.nodeClasses.get("AF"), "pattern-similar pattern-root");
+  assert.equal(highlight.edgeClasses.get("AF"), "pattern-reference");
+  assert.equal(highlight.edgeClasses.get("AF1"), "pattern-similar");
 }
 {
   const mode = "patternOutlier";

@@ -1,5 +1,5 @@
-import { renderTreeLegend } from "./treeLegend.js?v=44ae00e4";
-import { createPatternControls, isPatternMode } from "./patternControls.js";
+import { renderTreeLegend } from "./treeLegend.js?v=search-hits-1";
+import { createPatternControls, isPatternMode } from "./patternControls.js?v=search-hits-1";
 import { createPathControls, isPathMode, previewPathPattern, showPathAnalysis } from "./pathControls.js?v=comparison-rules-3";
 import { compareGroupColors } from "./comparisonDiff.js?v=comparison-rules-3";
 import { datasets } from "./layout.js";
@@ -12,7 +12,7 @@ import {
 
 import { createFocusDisplay } from "./focusDisplay.js?v=comparison-rules-3";
 import { updateFocusSurface } from "./focusSurface.js";
-import { resolveFocusTargets } from "./focusTargets.js?v=submitted-1";
+import { resolveFocusTargets } from "./focusTargets.js?v=search-hits-1";
 
 const d3 = window.d3;
 const elements = Object.fromEntries([
@@ -128,19 +128,29 @@ const patternControls = createPatternControls({
   },
   onRun(patternOptions) { runTask({ patternOptions }); },
   locate(id) {
+    const svg = elements["aware-tree"];
+    const camera = getViewport(svg);
+    const box = svg.viewBox.baseVal;
     const opts = focusOptions();
+    let point = session.target.get(id);
     if (opts.zoom || opts.dim) {
       elements["focus-node"].value = id;
       syncFocus();
       redrawCanvas();
-      return;
+      if (state.mode !== "patternSearch") return;
+
+      // A visible search hit only needs a marker. Pan to offscreen hits at the current scale.
+      const located = svg.querySelector(".search-inspected");
+      if (!located) return;
+      const transform = located.transform.baseVal.getItem(0).matrix;
+      point = { x: transform.e, y: transform.f };
+      const x = point.x * camera.scale + camera.tx, y = point.y * camera.scale + camera.ty;
+      if (x >= 0 && x <= box.width && y >= 0 && y <= box.height) return;
+    } else {
+      camera.scale = Math.max(camera.scale, 0.7);
     }
-    const svg = elements["aware-tree"];
-    const camera = getViewport(svg);
-    const point = session.target.get(id);
-    camera.scale = Math.max(camera.scale, 0.7);
-    camera.tx = svg.viewBox.baseVal.width / 2 - point.x * camera.scale;
-    camera.ty = svg.viewBox.baseVal.height / 2 - point.y * camera.scale;
+    camera.tx = box.width / 2 - point.x * camera.scale;
+    camera.ty = box.height / 2 - point.y * camera.scale;
     camera.userInteracted = true;
     applyViewportTransform(svg);
   }
@@ -478,6 +488,9 @@ function nodeClass(id, selected) {
   if (selected.has(id)) classes.push("selected");
   const color = patternHighlight?.nodeClasses.get(id) ?? pathHighlight?.nodeClasses.get(id) ?? comparisonHighlight?.nodeClasses.get(id);
   if (color) classes.push(color);
+  if (state.mode === "patternSearch" && patternHighlight && id === elements["focus-node"].value) {
+    classes.push("search-inspected");
+  }
   return classes.join(" ");
 }
 

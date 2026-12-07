@@ -1,9 +1,11 @@
+import { buildSearchHighlight } from "./patternHighlight.js";
+
 function addSubtree(index, root, nodes) {
   for (const id of index.subtreeNodes.get(root) ?? []) nodes.add(id);
 }
 
 function containingRoot(index, roots, id) {
-  // Nested search hits can both contain a clicked node. The nearer hit wins.
+  // Nested groups can both contain the selected node. The nearer group wins.
   for (let p = id; p != null; p = index.parent.get(p)) {
     if (roots.has(p)) return p;
   }
@@ -43,19 +45,6 @@ function focusPaths(index, mode, analysis, inspectId, focus, context) {
   if (!focus.size) for (const id of context) focus.add(id);
 }
 
-function focusSearch(index, pattern, reference, inspectId, focus, context) {
-  addSubtree(index, reference, focus);
-  const roots = new Set(pattern?.hits.map(hit => hit.id) ?? []);
-  for (const example of pattern?.examples ?? []) {
-    for (const id of example.ids) roots.add(id);
-  }
-  for (const root of roots) context.add(root);
-  const candidate = containingRoot(index, roots, inspectId);
-  if (candidate != null) addSubtree(index, candidate, focus);
-  else if (roots.size === 1) addSubtree(index, [...roots][0], focus);
-  else if (pattern?.discovery) for (const root of roots) focus.add(root);
-}
-
 function focusOutliers(index, pattern, parentId, inspectId, focus, context) {
   const groups = pattern?.cohorts.filter(cohort => cohort.outliers.length) ?? [];
   const selectedGroup = containingRoot(index, new Set(groups.map(g => g.parentId)), inspectId);
@@ -83,7 +72,7 @@ export function resolveFocusTargets(index, {
     // Unique and shared descendants are equally important for a comparison.
     for (const root of roots) addSubtree(index, root, focusIds);
   } else if (mode === "patternSearch") {
-    focusSearch(index, result?.pattern, result?.pattern?.referenceId, inspect, focusIds, contextIds);
+    for (const id of buildSearchHighlight(index, result?.pattern).nodeClasses.keys()) focusIds.add(id);
   } else if (mode === "patternOutlier") {
     focusOutliers(index, result?.pattern, result?.parentId, inspect, focusIds, contextIds);
   } else if (mode === "trace" || mode === "pathRelation" || mode === "pathPattern") {

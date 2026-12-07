@@ -441,17 +441,25 @@ body { font-family: system-ui, "Microsoft YaHei", sans-serif; }
 #pattern-result li { margin: 4px 0; }
 #pattern-result button { font: inherit; text-decoration: underline; cursor: pointer; color: inherit; background: none; border: 0; padding: 2px; }
 .pattern-reference { --pattern-ink: 112 77 151; }
-.pattern-typical, .pattern-exact { --pattern-ink: 43 128 194; }
+.pattern-candidate, .pattern-typical, .pattern-exact { --pattern-ink: 43 128 194; }
 .pattern-similar { --pattern-ink: 24 143 132; }
 .pattern-outlier { --pattern-ink: 192 60 71; }
-.tree-node:is(.pattern-reference, .pattern-exact, .pattern-similar, .pattern-outlier, .pattern-typical) circle {
+.tree-node:is(.pattern-candidate, .pattern-reference, .pattern-exact, .pattern-similar, .pattern-outlier, .pattern-typical) circle {
   fill: rgb(var(--pattern-ink) / 20%); stroke: rgb(var(--pattern-ink)); stroke-width: 2.8;
 }
-.edge:is(.pattern-reference, .pattern-exact, .pattern-similar, .pattern-outlier, .pattern-typical) {
+.edge:is(.pattern-candidate, .pattern-reference, .pattern-exact, .pattern-similar, .pattern-outlier, .pattern-typical) {
   stroke: rgb(var(--pattern-ink) / 74%); stroke-width: 2.8;
 }
 .tree-node.pattern-root circle { stroke-width: 4; }
 .tree-node.pattern-similar.pattern-root circle { stroke-dasharray: 7 3; }
+/* Keep matched branches legible when the entire tree is fitted to the canvas. */
+#aware-tree .edge:is(.pattern-candidate, .pattern-reference, .pattern-exact, .pattern-similar) {
+  vector-effect: non-scaling-stroke; stroke-width: 1.6;
+}
+#aware-tree .tree-node.search-inspected > circle {
+  vector-effect: non-scaling-stroke; stroke-width: 3;
+}
+#aware-tree .tree-node.search-inspected > text { font-weight: 700; text-decoration: underline; }
 
 .focus-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; min-width: 0; margin: 0 0 12px; padding: 6px 10px 9px; border: 1px solid var(--border); }
 .focus-tools legend { padding: 0 4px; font-size: 13px; font-weight: 600; }

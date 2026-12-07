@@ -1,3 +1,5 @@
+import { buildSearchHighlight } from "./patternHighlight.js";
+
 export function isPatternMode(mode) {
   return mode === "patternSearch" || mode === "patternOutlier";
 }
@@ -69,7 +71,8 @@ export function createPatternControls({ fillChoices, onEdit, onRun, locate }) {
 
   function show(pattern, index) {
     result.replaceChildren();
-    const nodeClasses = new Map(), edgeClasses = new Map();
+    const { nodeClasses, edgeClasses } = mode === "patternSearch"
+      ? buildSearchHighlight(index, pattern) : { nodeClasses: new Map(), edgeClasses: new Map() };
     const percent = value => (value * 100).toFixed(1).replace(/\.0$/, "") + "%";
     function paint(root, color, includeIncoming = false) {
       for (const id of index.subtreeNodes.get(root)) {
@@ -89,24 +92,10 @@ export function createPatternControls({ fillChoices, onEdit, onRun, locate }) {
         }
       }
     } else if (mode === "patternSearch" && pattern.valid) {
-      const { referenceId, hits } = pattern;
-      const roots = new Map(hits.map(hit => [hit.id, hit.exact ? "pattern-exact" : "pattern-similar"]));
-      roots.set(referenceId, "pattern-reference");
-      // Nested occurrences keep their own color. Their incoming edge belongs
-      // to the enclosing occurrence; disjoint roots retain a neutral entry edge.
-      const scopes = new Map();
-      for (const id of index.preorder) {
-        const inherited = scopes.get(index.parent.get(id));
-        if (inherited) edgeClasses.set(id, inherited);
-        const color = roots.get(id) ?? inherited;
-        if (color) {
-          scopes.set(id, color);
-          nodeClasses.set(id, roots.has(id) ? color + " pattern-root" : color);
-        }
-      }
+      const { hits } = pattern;
       if (hits.length) {
         const eligible = new Set(pattern.alignedIds);
-        line(result, "紫色为参考，蓝色为完全相同，青色为近似。点击结果中的根可定位。");
+        line(result, "紫色为参考，蓝色为完全相同，青色为近似。每棵命中的节点和内部连线都已高亮。");
         const ul = list(result);
         for (const hit of hits) {
           const status = eligible.has(hit.id) ? "" : " · 仅标记";

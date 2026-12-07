@@ -52,6 +52,7 @@ export function renderTreeLegend(mode, highlight, hasSelection) {
       mark("compare-shared", "组内共有结构");
       mark("compare-different", "差异节点与连接");
     } else if (mode === "patternSearch") {
+      mark("pattern-candidate", "已发现的候选子树", "pattern-candidate pattern-root");
       mark("pattern-reference", "参考子树", "pattern-reference pattern-root");
       mark("pattern-exact", "完全相同的子树", "pattern-exact pattern-root");
       mark("pattern-similar", "近似子树（虚线根）", "pattern-similar pattern-root");
