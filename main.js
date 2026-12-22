@@ -14,9 +14,14 @@ import { createFocusDisplay } from "./focusDisplay.js?v=comparison-rules-3";
 import { updateFocusSurface } from "./focusSurface.js?v=inspect-1";
 import { resolveFocusTargets } from "./focusTargets.js?v=inspect-1";
 import { inspectionCamera } from "./inspectionViewport.js";
+import { packComparison, packingStep, outline } from "./subtreeScale.js";
+import { planSpatial, applySpatial } from "./spatialPacking.js";
 
 const d3 = window.d3;
 const elements = Object.fromEntries([
+  "packing-replay", "packing-pause",
+  "packing-method", "spatial-info",
+  "packing-example", "packing-tools", "packing-scale", "packing-value", "packing-outline", "packing-info", "packing-auto",
   "task-buttons", "dataset-select", "compare-controls", "compare-count", "slot-c", "slot-d",
   "path-controls", "pattern-controls", "policy-task", "policy-ordering",
   "policy-alignment", "policy-objective", "policy-stop", "policy-actions",
@@ -34,6 +39,9 @@ let patternHighlight = null;
 let session = createIncrementalLayoutSession(state.datasetId);
 let animation = null;
 let animationFrameId = 0;
+let packingMotion = null;
+let packingFrame = null;
+let spatialPlan = null;
 let latestAware = updateIncrementalLayoutSession(session, { mode: "overview" });
 
 let focusDisplay = createFocusDisplay();
@@ -95,6 +103,9 @@ function clearTaskFocus() {
 }
 
 function hideLayoutStages() {
+  clearPackingMotion();
+  elements["packing-tools"].hidden = true;
+  elements["focus-zoom"].disabled = false;
   elements["layout-stage-field"].hidden = true;
   elements["layout-stage"].value = "final";
   elements["aware-metrics"].hidden = false;
@@ -120,7 +131,7 @@ function showDraft() {
 }
 
 function focusOptions() {
-  return { zoom: elements["focus-zoom"].checked, dim: elements["focus-dim"].checked };
+  return { zoom: !elements["focus-zoom"].disabled && elements["focus-zoom"].checked, dim: elements["focus-dim"].checked };
 }
 
 function syncFocus() {
@@ -394,6 +405,7 @@ function updateLegend() {
 }
 
 function updateControls() {
+  elements["packing-example"].hidden = state.datasetId !== "shapeZoo";
   document.getElementById("fit-contours-option").hidden = state.mode !== "compare" && !isPathMode(state.mode);
   syncFocus();
   const { mode, compareRoots } = state;
@@ -411,7 +423,9 @@ function updateControls() {
   const unique = new Set(selected).size === selected.length;
   const ready = selected.length === count && unique;
   let message = "已选 " + selected.length + " / " + count + " 棵，选齐后点击 Compare。";
-  if (comparisonHighlight) {
+  if (mode === "compare" && comparisonHighlight && latestAware.task.compare?.overlap) {
+    message = "选区互相包含，无法分别缩放拼合。请改选互不包含的子树。";
+  } else if (comparisonHighlight) {
     message = "蓝色为共同部分，红色为差异。悬停可查看对应节点，点选下一组的第一个节点可恢复原视图。";
   } else if (!unique) {
     message = "每个位置请选择不同的节点。";
@@ -668,6 +682,7 @@ function describeActions(actions) {
 }
 
 function describeResult(mode, report, stage) {
+  if (stage === "packed") return "蓝绿色轮廓为选中子树，橙色为非关注侧枝。局部放大暂停，100% 保留原始大小。";
   if (stage === "standard") return "标准 BRT 坐标，颜色表示本轮任务结果。";
   if (stage === "previous") return "协同调整前的坐标，颜色表示本轮任务结果。";
   if (stage === "fixed") return "共同分支已完成内部调整，比较根仍在摆放前的位置。";
@@ -753,19 +768,110 @@ function updateInspectionCamera(svg, layout) {
   }
 }
 
+function drawContours(svgElement, layout) {
+  const inner = svgElement.querySelector("g.tree-content");
+  inner.querySelector(".packing-outlines")?.remove();
+  if (!layout.contours || !elements["packing-outline"].checked) return;
+  const layer = document.createElementNS(svgElement.namespaceURI, "g");
+  layer.setAttribute("class", "packing-outlines");
+  layer.setAttribute("pointer-events", "none");
+  for (const {root, rows, focus} of layout.contours) {
+    const path = document.createElementNS(svgElement.namespaceURI, "path");
+    const color = focus ? "#008b83" : "#d88522";
+    path.setAttribute("transform", `translate(${root.x} ${root.y})`);
+    path.setAttribute("d", outline(rows));
+    path.setAttribute("stroke", color);
+    path.setAttribute("stroke-width", 3);
+    path.setAttribute("fill", color);
+    path.setAttribute("fill-opacity", 0.09);
+    layer.appendChild(path);
+  }
+  inner.prepend(layer);
+}
+
+function clearPackingMotion() {
+  spatialPlan = null;
+  packingMotion = packingFrame = null;
+  elements["packing-pause"].disabled = true;
+}
+
+function animatePacking(replay, explicit = false) {
+  const target = Number(elements["packing-scale"].value);
+  if (!replay && packingMotion?.undo && packingMotion.start > performance.now()) {
+    packingMotion.target = target;
+    return;
+  }
+  const start = replay ? null : packingFrame;
+  const undo = start?.spatialProgress && spatialPlan?.steps.length ? spatialPlan : null;
+  spatialPlan = null;
+  packingMotion = reduceMotion.matches && !explicit ? null : {
+    from: start ?? {percent: 100, horizontal: 0}, target, replay,
+    start: performance.now() + (undo ? 160 : 0), duration: replay ? 1800 : 220, paused: null, undo
+  };
+  elements["packing-pause"].disabled = !packingMotion || !replay;
+  elements["packing-pause"].textContent = "暂停";
+  redrawCanvas();
+}
+
 function draw(svgElement, layout, opacity = 1) {
   // Review only the coordinates. Use the same camera, task colours and focus
   // projection as the final result, and keep the live solver session intact.
   const stage = elements["layout-stage"].value;
-  if (stage !== "final") {
+  if (stage !== "final" && stage !== "packed") {
     const points = stage === "standard" ? session.initial
       : stage === "fixed" ? layout.report.beforePlacement : layout.report.beforeJoint;
     if (points) layout = materializeDisplayLayout(layout, points);
   }
   ensureViewport(svgElement, layout);
   layout = focusDisplay.project(layout);
+  if (stage === "packed") {
+    const motion = packingMotion;
+    const elapsed = motion ? (motion.paused ?? performance.now()) - motion.start : 0;
+    const t = motion ? Math.max(0, Math.min(1, elapsed / motion.duration)) : 1;
+    const target = motion?.target ?? Number(elements["packing-scale"].value);
+    packingFrame = motion ? packingStep(motion.from, target, t) : {percent:target, horizontal:1};
+    const {percent, horizontal} = packingFrame;
+    const roots = latestAware.task.compare.rootIds;
+    layout = packComparison(layout, roots, percent / 100, session.config.minGap, horizontal);
+    const method = elements["packing-method"].value;
+    const horizontalDistance = layout.after;
+    const spatial = method !== "horizontal";
+    let finished = t === 1;
+    elements["spatial-info"].textContent = "";
+    if (motion?.undo && elapsed < 0) {
+      applySpatial(layout, roots, motion.undo, motion.from.spatialProgress * (-elapsed / 160));
+    } else if (spatial && finished) {
+      if (!spatialPlan) {
+        spatialPlan = planSpatial(layout, roots, session.config.minGap, method === "adaptive");
+        if (motion && spatialPlan.steps.length) {
+          motion.spatialStart = motion.paused ?? performance.now();
+          motion.spatialDuration = motion.replay ? Math.min(2400, 240 * spatialPlan.steps.length) : 350;
+        }
+      }
+      const progress = motion?.spatialStart == null ? 1 :
+        Math.min(1, Math.max(0, ((motion.paused ?? performance.now()) - motion.spatialStart) / motion.spatialDuration));
+      finished = progress === 1;
+      packingFrame.spatialProgress = progress;
+      applySpatial(layout, roots, spatialPlan, progress);
+      const vertical = new Set(spatialPlan.steps.filter(step => step.y).map(step => step.id));
+      const grown = spatialPlan.steps.filter(step => step.factor > 1).length;
+      const extra = method === "adaptive" ? ` · 滑块为最低倍率，${grown} 棵侧枝放大` : "";
+      elements["spatial-info"].textContent = finished
+        ? `水平 → 二维宽度 ${Math.round(spatialPlan.width)} → ${Math.round(spatialPlan.finalWidth)} · ${vertical.size} 棵侧枝纵移${extra}`
+        : "正在按二维空隙调整侧枝…";
+    }
+    if (finished) {
+      packingMotion = null;
+      elements["packing-pause"].disabled = true;
+    }
+    elements["packing-value"].textContent = Math.round(percent) + "%";
+    const metric = roots.length > 2 ? "平均两两根水平间距" : "两根水平间距";
+    elements["packing-info"].textContent = spatial && (t === 1 || elapsed < 0)
+      ? `${metric}（本次 → 水平 → 二维） ${layout.before.toFixed(1)} → ${horizontalDistance.toFixed(1)} → ${layout.after.toFixed(1)}`
+      : `${metric}（本次 → 水平） ${layout.before.toFixed(1)} → ${layout.after.toFixed(1)}`;
+  }
   updateInspectionCamera(svgElement, layout);
-  if ((focusDisplay.animating || cameraMotion) && !animation && !focusFrame) {
+  if ((focusDisplay.animating || cameraMotion || (packingMotion && packingMotion.paused === null)) && !animation && !focusFrame) {
     focusFrame = requestAnimationFrame(() => {
       focusFrame = 0;
       if (!animation) redrawCanvas();
@@ -773,6 +879,7 @@ function draw(svgElement, layout, opacity = 1) {
   }
   if (!d3) {
     drawWithoutD3(svgElement, layout, opacity);
+    drawContours(svgElement, layout);
     return;
   }
   const svg = d3.select(svgElement);
@@ -782,6 +889,7 @@ function draw(svgElement, layout, opacity = 1) {
   const viewport = svg.selectAll("g.viewport").data([null]).join("g").attr("class", "viewport");
   const inner = viewport.selectAll("g.tree-content").data([null]).join("g").attr("class", "tree-content");
   inner.attr("opacity", opacity);
+  drawContours(svgElement, layout);
   applyViewportTransform(svgElement);
   inner.selectAll("path.edge").data(layout.links, (edge) => edge.target.id).join("path")
     .attr("class", (edge) => edgeClass(edge))
@@ -905,6 +1013,8 @@ function runTask({ mode = state.mode, autoCompare = false, paths, patternOptions
   const manualCompare = mode === "compare" && !autoCompare;
   if (nextAware.task.valid && (manualCompare || (mode === "pathPattern" && task.fitContours))) {
     elements["layout-stage-field"].hidden = false;
+    const packed = elements["layout-stage"].querySelector('[value="packed"]');
+    packed.hidden = packed.disabled = !manualCompare || !!nextAware.task.compare?.overlap;
     const previous = elements["layout-stage"].querySelector('[value="previous"]');
     previous.hidden = !report.beforeJoint;
     previous.disabled = previous.hidden;
@@ -922,7 +1032,7 @@ function runTask({ mode = state.mode, autoCompare = false, paths, patternOptions
   const compare = mode === "compare" ? nextAware.task.compare : null;
   const nested = compare?.overlap;
   if (compare?.groups.length) {
-    clearComparison();
+    if (!manualCompare) clearComparison();
     comparisonHighlight = buildComparisonHighlight(compare, before, report);
   }
   clearInspection();
@@ -957,6 +1067,13 @@ function runTask({ mode = state.mode, autoCompare = false, paths, patternOptions
     updateControls();
   }
 
+  if (manualCompare && nextAware.task.valid && !nested && elements["packing-auto"].checked) {
+    // Pack the completed comparison, never an intermediate animation frame.
+    session.display = copyPointMap(session.target);
+    elements["layout-stage"].value = "packed";
+    showLayoutStage();
+    return;
+  }
   startAnimation(nextAware, currentFrame);
 }
 
@@ -1009,19 +1126,54 @@ elements["compare-count"].addEventListener("change", () => {
 });
 compareSelects.forEach((select, i) => {
   select.addEventListener("change", () => {
-    // Restoring the view refreshes the selectors. Keep the user's first choice.
-    const id = select.value || null;
+    // Resetting the solver clears its controls. Keep the other draft slots.
+    const draft = [...state.compareRoots];
+    draft[i] = select.value || null;
     hideLayoutStages();
-    if (id) restorePreviousComparison();
+    if (draft[i]) restorePreviousComparison();
     comparisonHighlight = null;
     clearInspection();
-    state.compareRoots[i] = id;
+    state.compareRoots = draft;
     showDraft();
     updateControls();
     redrawCanvas();
   });
 });
 elements["run-compare"].addEventListener("click", () => runTask());
+elements["packing-example"].addEventListener("click", () => {
+  resetSession();
+  state.compareRoots = ["ZA-tail", "ZC-tail"];
+  elements["focus-zoom"].checked = false;
+  elements["focus-dim"].checked = false;
+  elements["packing-outline"].checked = true;
+  elements["packing-auto"].checked = true;
+  elements["packing-scale"].value = "65";
+  runTask();
+});
+elements["packing-scale"].addEventListener("input", () => {
+  if (packingMotion && !packingMotion.replay) redrawCanvas();
+  animatePacking(false);
+});
+elements["packing-replay"].addEventListener("click", () => animatePacking(true, true));
+elements["packing-method"].addEventListener("change", () => {
+  clearPackingMotion();
+  redrawCanvas();
+});
+elements["packing-pause"].addEventListener("click", () => {
+  if (!packingMotion) return;
+  const now = performance.now();
+  if (packingMotion.paused === null) {
+    packingMotion.paused = now;
+    elements["packing-pause"].textContent = "继续";
+  } else {
+    packingMotion.start += now - packingMotion.paused;
+    if (packingMotion.spatialStart != null) packingMotion.spatialStart += now - packingMotion.paused;
+    packingMotion.paused = null;
+    elements["packing-pause"].textContent = "暂停";
+  }
+  redrawCanvas();
+});
+elements["packing-outline"].addEventListener("change", redrawCanvas);
 document.getElementById("detect-similar").addEventListener("click", () => {
   const threshold = Number(document.getElementById("similarity-threshold").value);
   session.config.similarityThreshold = Math.min(1, Math.max(0.1, Number.isFinite(threshold) ? threshold : 0.7));
@@ -1046,6 +1198,10 @@ elements["reset-view"].addEventListener("click", () => {
   redrawCanvas();
 });
 elements["layout-stage"].addEventListener("change", () => {
+  if (elements["layout-stage"].value === "packed") elements["packing-auto"].checked = true;
+  showLayoutStage();
+});
+function showLayoutStage() {
   // If the user starts a comparison during the animation, inspect the
   // completed snapshots immediately. Switching back also shows the final frame.
   if (animation) {
@@ -1055,10 +1211,16 @@ elements["layout-stage"].addEventListener("change", () => {
     session.display = copyPointMap(session.target);
   }
   const stage = elements["layout-stage"].value;
+  elements["packing-tools"].hidden = stage !== "packed";
+  elements["focus-zoom"].disabled = stage === "packed";
+  focusDisplay = createFocusDisplay();
+  focusDisplay.configure(focusTargets, focusOptions(), 0);
   elements["aware-metrics"].hidden = stage !== "final";
   elements["aware-description"].textContent = describeResult(latestAware.task.mode, latestAware.aware.report, stage);
+  clearPackingMotion();
+  if (stage === "packed") return animatePacking(true);
   redrawCanvas();
-});
+}
 for (const name of ["focus-zoom", "focus-dim"]) {
   elements[name].addEventListener("change", () => {
     if (inspectionId && name === "focus-zoom") startCameraMotion();
@@ -1102,3 +1264,7 @@ window.addEventListener("resize", () => {
 });
 loadNodeChoices();
 runTask();
+if (location.hash === "#packing") {
+  elements["task-buttons"].querySelector('[data-mode="compare"]').click();
+  elements["packing-example"].click();
+}

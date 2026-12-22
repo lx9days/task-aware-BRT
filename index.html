@@ -31,8 +31,25 @@
                   <option value="previous">协同调整前</option>
                   <option value="fixed" hidden>固定根结果</option>
                   <option value="final" selected>本次结果</option>
+                  <option value="packed" hidden>非关注子树拼合</option>
                 </select>
               </label>
+            </span>
+            <span id="packing-tools" hidden>
+              <label>空间分配
+                <select id="packing-method">
+                  <option value="horizontal">水平拼合</option>
+                  <option value="spatial" selected>二维拼合</option>
+                  <option value="adaptive">二维拼合 · 自适应倍率</option>
+                </select>
+              </label>
+              <label>侧枝等比缩放 <input type="range" id="packing-scale" min="40" max="100" value="65" />
+                <output id="packing-value" for="packing-scale"></output></label>
+              <button type="button" id="packing-replay">重播压缩</button>
+              <button type="button" id="packing-pause" disabled>暂停</button>
+              <label><input type="checkbox" id="packing-outline" checked /> 显示外轮廓</label>
+              <span id="packing-info"></span>
+              <span id="spatial-info"></span>
             </span>
           </fieldset>
           <div id="tree-legend" role="group" aria-labelledby="legend-label">
@@ -58,6 +75,7 @@
         <select id="dataset-select"></select>
         <div id="fit-contours-option" hidden><label><input type="checkbox" id="fit-contours" checked /> 提交时按空隙调整侧枝</label></div>
         <div id="compare-controls" class="selection-controls" hidden>
+          <button id="packing-example" type="button">试用轮廓拼合 · ZA-tail / ZC-tail</button>
           <button id="clear-compare" class="secondary-button" type="button">清除所有选择</button>
           <button id="detect-similar" type="button">全树寻找大范围近似结构并对齐</button>
           <label for="similarity-threshold">最低结构相似度</label>
@@ -82,6 +100,7 @@
             <select id="compare-d"></select>
           </div>
           <p id="compare-hint" role="status">依次选择两个子树根，再点击 Compare。</p>
+          <label><input type="checkbox" id="packing-auto" /> Compare 后自动进入轮廓拼合</label>
           <button id="run-compare" type="button" disabled>Compare</button>
         </div>
         <div id="path-controls" class="selection-controls" hidden>
@@ -135,6 +154,6 @@
       </aside>
     </main>
     <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
-    <script type="module" src="./main.js?v=inspect-1"></script>
+    <script type="module" src="./main.js?v=packing-3"></script>
   </body>
 </html>

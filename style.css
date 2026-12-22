@@ -469,6 +469,10 @@ body { font-family: system-ui, "Microsoft YaHei", sans-serif; }
 .focus-tools label { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; }
 .focus-tools select, .focus-tools button { font: inherit; font-size: 13px; max-width: 15em; }
 .focus-tools #focus-back { background: var(--text); color: white; }
+#packing-tools:not([hidden]) { display:flex; flex-wrap:wrap; gap:6px 14px; align-items:center; width:100%; border-top:1px solid var(--border); padding-top:8px; }
+#packing-info, #spatial-info { font-size:13px; font-variant-numeric:tabular-nums; }
+#spatial-info { color:#17645e; }
+#spatial-info:empty { display:none; }
 #focus-status { font-size: 12px; color: var(--muted); }
 
 /* Paint the focus sheen inside the semantic circle and let clicks reach it. */
