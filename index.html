@@ -36,6 +36,14 @@
               </label>
             </span>
             <span id="packing-tools" hidden>
+              <span id="path-scope-field" hidden>
+                <label>缩放范围
+                  <select id="path-scope">
+                    <option value="all">全部侧枝</option>
+                    <option value="outer">仅未参与比较的侧枝</option>
+                  </select>
+                </label>
+              </span>
               <label>空间分配
                 <select id="packing-method">
                   <option value="horizontal">水平拼合</option>
@@ -74,6 +82,9 @@
         <label for="dataset-select">树数据</label>
         <select id="dataset-select"></select>
         <div id="fit-contours-option" hidden><label><input type="checkbox" id="fit-contours" checked /> 提交时按空隙调整侧枝</label></div>
+        <div id="packing-option" hidden>
+          <label><input type="checkbox" id="packing-auto" /> 提交后自动拼合非关注子树</label>
+        </div>
         <div id="compare-controls" class="selection-controls" hidden>
           <button id="packing-example" type="button">试用轮廓拼合 · ZA-tail / ZC-tail</button>
           <button id="clear-compare" class="secondary-button" type="button">清除所有选择</button>
@@ -100,7 +111,6 @@
             <select id="compare-d"></select>
           </div>
           <p id="compare-hint" role="status">依次选择两个子树根，再点击 Compare。</p>
-          <label><input type="checkbox" id="packing-auto" /> Compare 后自动进入轮廓拼合</label>
           <button id="run-compare" type="button" disabled>Compare</button>
         </div>
         <div id="path-controls" class="selection-controls" hidden>
@@ -154,6 +164,6 @@
       </aside>
     </main>
     <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
-    <script type="module" src="./main.js?v=packing-3"></script>
+    <script type="module" src="./main.js?v=path-scope-2"></script>
   </body>
 </html>

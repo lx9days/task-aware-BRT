@@ -1,5 +1,5 @@
 import {pointSegmentDistance as distance} from "./edgeGeometry.js";
-import {profile} from "./subtreeScale.js";
+import {profile, nodeSpan as span, packingMeasure} from "./subtreeScale.js?v=path-scope-2";
 
 const side = (a,b,c) => (b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);
 const crosses = (a,b,c,d) => side(a,b,c)*side(a,b,d)<0 && side(c,d,a)*side(c,d,b)<0;
@@ -7,16 +7,6 @@ const radius = p => p.radius*p.viewScale;
 function outside(p,a,b,margin) {
   return p.x<Math.min(a.x,b.x)-margin || p.x>Math.max(a.x,b.x)+margin ||
     p.y<Math.min(a.y,b.y)-margin || p.y>Math.max(a.y,b.y)+margin;
-}
-const span = nodes => Math.max(...nodes.map(p=>p.x+radius(p)))-Math.min(...nodes.map(p=>p.x-radius(p)));
-
-function separation(map, roots) {
-  let total=0, count=0;
-  roots.forEach((a,i)=>roots.slice(i+1).forEach(b=>{
-    total+=Math.abs(map.get(a).x-map.get(b).x);
-    count++;
-  }));
-  return total/count;
 }
 
 // A fixed point must stay outside the quadrilateral swept by a moving edge.
@@ -129,15 +119,22 @@ export function planSpatial(layout,roots,gap,adaptive=false) {
   let checked=0;
   function improve(id,grow){
     const origin=index.get(id), parent=index.get(origin.parentId);
-    const block=[origin];
+    // Aligned branches have equal attachment vectors on different paths.
+    // Evaluate and replay them as one translation, never as independent moves.
+    const members=layout.aligned?.get(id) ?? [id];
+    if (members[0]!==id || (grow && members.length>1)) return;
+    const block=members.map(k=>index.get(k));
+    const slots=block.map(p=>{
+      const anchor=index.get(p.parentId);
+      const siblings=anchor.childIds.map(k=>index.get(k)).sort((a,b)=>a.x-b.x);
+      const slot=siblings.indexOf(p);
+      return {id:p.id,anchor,left:siblings[slot-1],right:siblings[slot+1]};
+    });
     for(const p of block) for(const child of p.childIds) block.push(index.get(child));
     const ids=new Set(block.map(p=>p.id));
     const fixed=nodes.filter(p=>!ids.has(p.id));
     const movingEdges=edges.filter(([,b])=>ids.has(b.id));
     const fixedEdges=edges.filter(([,b])=>!ids.has(b.id));
-    const siblings=parent.childIds.map(k=>index.get(k)).sort((a,b)=>a.x-b.x);
-    const slot=siblings.indexOf(origin);
-    const left=siblings[slot-1], right=siblings[slot+1];
     const level=origin.y-parent.y;
     const baseWidth=span(nodes);
     const bounds=list=>[Math.min(...list.map(p=>p.x-radius(p))),Math.max(...list.map(p=>p.x+radius(p)))];
@@ -150,17 +147,20 @@ export function planSpatial(layout,roots,gap,adaptive=false) {
     function valid(x,y,factor=1){
       checked++;
       const trial=trialFor({x,y,factor});
-      const root=trial.get(id);
-      if(root.y-parent.y<radius(parent)+radius(root)+gap) return false;
-      if(left && (left.x>=root.x || side(parent,left,root)>=0)) return false;
-      if(right && (right.x<=root.x || side(parent,root,right)>=0)) return false;
+      for(const {id,anchor,left,right} of slots) {
+        const root=trial.get(id);
+        if(root.y-anchor.y<radius(anchor)+radius(root)+gap) return false;
+        if(left && (left.x>=root.x || side(anchor,left,root)>=0)) return false;
+        if(right && (right.x<=root.x || side(anchor,root,right)>=0)) return false;
+      }
       const moved=[...trial.values()];
       if(moved.some(p=>p.y+radius(p)>bottom+1e-6)) return false;
       if(span([...fixed,...moved])>baseWidth+1e-6) return false;
       return safe(block,fixed,movingEdges,fixedEdges,trial,gap);
     }
     function score(x,y){
-      const delta=offsets.reduce((sum,d)=>sum+Math.abs(d+x)-Math.abs(d),0)*2/(roots.length*(roots.length-1));
+      const delta=roots.length<2 ? 0 :
+        offsets.reduce((sum,d)=>sum+Math.abs(d+x)-Math.abs(d),0)*2/(roots.length*(roots.length-1));
       if(delta>1e-6) return Infinity;
       const widthDelta=Math.max(fr,r+x)-Math.min(fl,l+x)-baseWidth;
       if(widthDelta>1e-6) return Infinity;
@@ -179,13 +179,13 @@ export function planSpatial(layout,roots,gap,adaptive=false) {
     }
     if(!move) return;
     const trial=trialFor(move);
-    steps.push({id,ids:[...ids],...move});
+    steps.push({id,members,ids:[...ids],...move});
     for(const p of block) Object.assign(p,trial.get(p.id));
   }
   const order=[...movable].sort((a,b)=>index.get(b).depth-index.get(a).depth);
   for(let pass=0;pass<2;pass++) for(const id of order) improve(id,false);
   if(adaptive) for(const id of background) improve(id,true);
-  return {steps,checked,width,finalWidth:span(nodes),distance:separation(index,roots)};
+  return {steps,checked,width,finalWidth:span(nodes),distance:packingMeasure(index,roots)};
 }
 
 // Apply accepted moves in solver order to a fresh horizontal projection.
@@ -212,6 +212,6 @@ export function applySpatial(layout,roots,plan,progress=1){
     }
     contour.rows=profile({root:contour.root,nodes,edges},1);
   }
-  layout.after=separation(map,roots);
+  layout.after=packingMeasure(map,roots);
   return layout;
 }
