@@ -151,6 +151,12 @@ export function createPatternControls({ fillChoices, onEdit, onRun, locate }) {
       refresh();
     },
     select,
+    setOptions(options) {
+      node.value = options.referenceId ?? options.parentId ?? "";
+      if (options.kind) kind.value = options.kind;
+      if (options.threshold != null) threshold.value = options.threshold;
+      refresh();
+    },
     selected: () => node.value,
     show
   };

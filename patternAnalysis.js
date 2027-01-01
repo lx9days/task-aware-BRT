@@ -106,8 +106,8 @@ function deviation(reference, candidate) {
   return differences.join("，") || "节点数、叶数、高度和根的分支数相同，内部父子连接不同";
 }
 
-function analyzeSiblings(index, catalog, parentId, threshold) {
-  const ids = index.nodeMap.get(parentId).children;
+function analyzeSiblings(index, catalog, parentId, threshold, memberIds) {
+  const ids = memberIds ?? index.nodeMap.get(parentId).children;
   const base = { parentId, referenceId: null, typicalIds: [], outliers: [] };
   if (ids.length < 3) return { ...base, status: "insufficient", message: "至少需要三个直属分支。" };
 
@@ -148,13 +148,17 @@ function analyzeSiblings(index, catalog, parentId, threshold) {
   return { parentId, referenceId, typicalIds, outliers, status: outliers.length ? "outliers" : "uniform", message };
 }
 
-export function analyzePatternOutliers(index, { parentId = null, threshold = 0.8 } = {}) {
+export function analyzePatternOutliers(index, { parentId = null, threshold = 0.8, memberIds } = {}) {
   const empty = { valid: false, cohorts: [] };
   if (!validThreshold(threshold)) return { ...empty, message: "相似度应在 0 到 1 之间。" };
   if (parentId != null && !index.nodeMap.has(parentId)) return { ...empty, message: "所选父节点不存在。" };
+  if (memberIds != null && (parentId == null || !Array.isArray(memberIds) ||
+      new Set(memberIds).size !== memberIds.length || memberIds.some(id => index.parent.get(id) !== parentId))) {
+    return { ...empty, message: "请选择同一父节点下的不同分支。" };
+  }
   const parents = parentId == null ? index.preorder.filter(id => index.nodeMap.get(id).children.length >= 3) : [parentId];
   const catalog = getShapeCatalog(index);
-  const cohorts = parents.map(id => analyzeSiblings(index, catalog, id, threshold));
+  const cohorts = parents.map(id => analyzeSiblings(index, catalog, id, threshold, memberIds));
   const count = cohorts.reduce((total, c) => total + c.outliers.length, 0);
   let message = cohorts.length ? `检查 ${cohorts.length} 组同级分支，发现 ${count} 个异常分支。` : "全树没有至少含三个直属分支的父节点。";
   if (parentId != null) message = cohorts[0].message;

@@ -4,9 +4,9 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Task-aware BRT 树布局实验</title>
-    <link rel="stylesheet" href="./style.css?v=inspect-1" />
+    <link rel="stylesheet" href="./style.css?v=sketch-1" />
   </head>
-  <body>
+  <body class="sketch-mode">
     <header class="page-header">
       <h1>Task-aware BRT</h1>
       <p>同一棵树 · 不同分析任务 · 同一个 BRT 放置引擎</p>
@@ -14,7 +14,16 @@
     <main class="demo-layout">
       <section class="comparison" aria-label="树布局">
         <div class="tree-card">
-          <h2>Task-aware BRT</h2>
+          <div class="sketch-bar" role="group" aria-label="画布工具">
+            <button id="sketch-toggle" type="button" aria-pressed="true">自由绘制</button>
+            <button id="manual-toggle" type="button" aria-pressed="false">手动任务</button>
+            <button id="sketch-new" type="button" disabled>新一组</button>
+            <button id="sketch-switch" type="button" hidden></button>
+            <button id="history-undo" type="button" title="撤回 Ctrl+Z" disabled>↶ 撤回</button>
+            <button id="history-redo" type="button" title="重做 Ctrl+Y" disabled>↷ 重做</button>
+          </div>
+          <div id="sketch-help">圈一棵找相似，分次圈选做比较，一圈选中至少三个兄弟分支看异常。沿起终点划线可追踪路径，继续画可追加。</div>
+          <div id="sketch-status" role="status"></div>
           <p id="aware-description">根据任务调整排序与对齐</p>
           <fieldset class="focus-tools">
             <legend>注意力增强</legend>
@@ -70,12 +79,13 @@
               <g><circle cx="14" cy="9" r="5"></circle></g>
             </svg>
           </template>
-          <svg id="aware-tree" role="img" aria-label="任务感知 BRT 树布局"></svg>
+          <svg id="aware-tree" role="img" aria-label="任务感知 BRT 树布局" aria-describedby="sketch-help"></svg>
           <p id="aware-metrics" class="metrics"></p>
         </div>
       </section>
       <aside class="controls" aria-label="任务控制">
-        <h2>分析任务</h2>
+        <h2>树与分析</h2>
+        <p class="canvas-guide">滚轮缩放 · 按住空格拖动平移<br>双击空白还原初始布局 · Esc 取消绘制</p>
         <div id="task-buttons" class="task-buttons" role="group" aria-label="选择任务"></div>
         <button id="reset-view" class="secondary-button" type="button">重置视图</button>
         <button id="reset-layout" class="secondary-button" type="button">恢复标准 BRT</button>
@@ -160,10 +170,10 @@
           </dl>
           <p id="selection-note"></p>
         </section>
-        <p class="footnote">树画布支持滚轮缩放、拖拽平移和重置视图。当前 demo 采用标准 BRT 作为基线，再在有限区域内用 O/A/S 候选做局部贪心搜索。指标展示的是本文定义的几何代理 loss，不代表已验证的人体任务绩效。</p>
+        <p class="footnote">当前 demo 采用标准 BRT 作为基线，再在有限区域内用 O/A/S 候选做局部贪心搜索。指标展示的是本文定义的几何代理 loss，不代表已验证的人体任务绩效。</p>
       </aside>
     </main>
     <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
-    <script type="module" src="./main.js?v=path-scope-2"></script>
+    <script type="module" src="./main.js?v=sketch-1"></script>
   </body>
 </html>

@@ -4,7 +4,7 @@ import { sideAttachmentGoals, attachmentSlot, shiftInsideSlot } from "./pathSide
 import { comparisonSlots, comparisonWalls, slotIntrusion } from "./comparisonSlots.js";
 import { fitContourToSlot } from "./contourPacking.js";
 import { buildLayout, datasets } from "./layout.js";
-import { analyzePatternSearch, analyzePatternOutliers, discoverPatternExamples, validatePatternSearchOptions } from "./patternAnalysis.js?v=f38333b6";
+import { analyzePatternSearch, analyzePatternOutliers, discoverPatternExamples, validatePatternSearchOptions } from "./patternAnalysis.js?v=sketch-1";
 import { analyzePaths } from "./pathAnalysis.js?v=comparison-rules-3";
 import { prepareLayoutGroups } from "./comparisonDiff.js?v=comparison-rules-3";
 import { createStructureMatcher } from "./structureMatching.js";

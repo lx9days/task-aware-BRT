@@ -1,6 +1,7 @@
 import { renderTreeLegend } from "./treeLegend.js?v=inspect-1";
-import { createPatternControls, isPatternMode } from "./patternControls.js?v=search-hits-1";
-import { createPathControls, isPathMode, previewPathPattern, showPathAnalysis } from "./pathControls.js?v=comparison-rules-3";
+import { createPatternControls, isPatternMode } from "./patternControls.js?v=sketch-1";
+import { createPathControls, isPathMode, previewPathPattern, showPathAnalysis } from "./pathControls.js?v=sketch-1";
+import { installSketch } from "./sketchController.js";
 import { compareGroupColors } from "./comparisonDiff.js?v=comparison-rules-3";
 import { datasets } from "./layout.js";
 import {
@@ -8,13 +9,13 @@ import {
   listNodes,
   taskModes,
   updateIncrementalLayoutSession
-} from "./taskAwareLayout.js?v=comparison-rules-3";
+} from "./taskAwareLayout.js?v=sketch-1";
 
 import { createFocusDisplay } from "./focusDisplay.js?v=comparison-rules-3";
 import { updateFocusSurface } from "./focusSurface.js?v=inspect-1";
 import { resolveFocusTargets } from "./focusTargets.js?v=inspect-1";
 import { inspectionCamera } from "./inspectionViewport.js";
-import { packingTargets, packTask, packingStep, outline } from "./subtreeScale.js?v=path-scope-2";
+import { packingTargets, packTask, packingStep, outline } from "./subtreeScale.js?v=sketch-1";
 import { planSpatial, applySpatial } from "./spatialPacking.js?v=path-scope-2";
 
 const d3 = window.d3;
@@ -44,6 +45,7 @@ let packingFrame = null;
 let packingScope = null;
 let spatialPlan = null;
 let latestAware = updateIncrementalLayoutSession(session, { mode: "overview" });
+let visibleNodes = [];
 
 let focusDisplay = createFocusDisplay();
 let focusFrame = 0;
@@ -57,8 +59,8 @@ let cameraMotion = null;
 const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
 function cameraSnapshot() {
-  const { tx, ty, scale, userInteracted } = getViewport(elements["aware-tree"]);
-  return { tx, ty, scale, userInteracted };
+  const { tx, ty, scale, userInteracted, initialized } = getViewport(elements["aware-tree"]);
+  return { tx, ty, scale, userInteracted, initialized };
 }
 
 function startCameraMotion(restore = null) {
@@ -302,10 +304,10 @@ function installPanZoom(svgElement) {
   }, { passive: false });
 
   svgElement.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0) {
+    if (event.button !== 0 || (sketch.enabled() && !sketch.panning())) {
       return;
     }
-    if (typeof event.target?.closest === "function" && event.target.closest(".tree-node")) {
+    if (!sketch.panning() && event.target.closest(".tree-node")) {
       return;
     }
     const current = getViewport(svgElement);
@@ -315,7 +317,7 @@ function installPanZoom(svgElement) {
     current.movedDistance = 0;
     svgElement.classList.add("is-panning");
     svgElement.setPointerCapture(event.pointerId);
-  });
+  }, true);
 
   svgElement.addEventListener("pointermove", (event) => {
     const current = getViewport(svgElement);
@@ -615,7 +617,7 @@ function startAnimation(nextAware, current) {
     Math.hypot(node.x - (current.positions.get(node.id)?.x ?? node.x),
       node.y - (current.positions.get(node.id)?.y ?? node.y))
   ));
-  if (maxDistance < 1e-6) {
+  if (maxDistance < 1e-6 || reduceMotion.matches) {
     animation = null;
     session.display = copyPointMap(session.target);
     draw(elements["aware-tree"], nextAware.aware);
@@ -729,6 +731,7 @@ function handleNodeSelection(svgElement, node) {
     else inspectNode(node.id);
     return;
   }
+  if (sketch.enabled()) return inspectNode(node.id);
   if (isPatternMode(state.mode)) {
     patternControls.select(node.id);
     return;
@@ -897,6 +900,16 @@ function draw(svgElement, layout, opacity = 1) {
       : `${metric}（本次 → 水平） ${layout.before.toFixed(1)} → ${layout.after.toFixed(1)}`;
   }
   updateInspectionCamera(svgElement, layout);
+  // Zoomed focus can extend just outside the original fit. Keep selected
+  // branches accessible without overriding an explicit pan or zoom.
+  const camera = getViewport(svgElement);
+  if (sketch.enabled() && !camera.userInteracted && !pickingFocus && !cameraMotion && state.mode !== "overview") {
+    const fit = inspectionCamera(layout.nodes, session.index.nodeMap,
+      { width: Math.max(320,svgElement.clientWidth), height: Math.max(440,svgElement.clientHeight) },
+      camera, { allowMagnify: false });
+    Object.assign(camera,fit);
+  }
+  visibleNodes = layout.nodes;
   if ((focusDisplay.animating || cameraMotion || (packingMotion && packingMotion.paused === null)) && !animation && !focusFrame) {
     focusFrame = requestAnimationFrame(() => {
       focusFrame = 0;
@@ -1027,12 +1040,66 @@ function restorePreviousComparison() {
   if (state.mode === "compare" || state.mode === "pathPattern") restoreStandardView();
 }
 
-function runTask({ mode = state.mode, autoCompare = false, paths, patternOptions } = {}) {
+// A history entry keeps the incremental solver's starting state and its exact
+// solution. Rapid strokes that never reached the solver are solved on first undo.
+function captureTask(request, intent = null) {
+  const controls = {};
+  for (const id of ["fit-contours", "packing-auto", "focus-zoom", "focus-dim",
+                    "packing-scale", "packing-method", "packing-outline", "similarity-threshold"]) {
+    const field = document.getElementById(id);
+    controls[id] = field.type === "checkbox" ? field.checked : field.value;
+  }
+  return { request, intent, controls, camera: cameraBeforeInspection ?? cameraSnapshot(),
+    start: { target: session.target, policy: session.policy, revision: session.revision,
+      config: { ...session.config } } };
+}
+
+function applyEntry(entry, restore = false) {
+  const { request, start, controls, camera } = entry;
+  clearTaskFocus();
+  clearComparison();
+  if (restore) {
+    for (const [id,value] of Object.entries(controls)) {
+      const field = document.getElementById(id);
+      field[field.type === "checkbox" ? "checked" : "value"] = value;
+    }
+    Object.assign(getViewport(elements["aware-tree"]), camera);
+  }
+  Object.assign(session, start, { config: { ...start.config } });
+  state.mode = request.mode;
+  state.compareRoots = request.mode === "compare" ? [...request.roots] : [null,null];
+  resetPathControls();
+  resetPatternControls();
+  if (request.paths) pathControls.setPaths(request.paths);
+  if (request.patternOptions) patternControls.setOptions(request.patternOptions);
+  runTask(request, entry);
+}
+
+const sketch = installSketch({
+  svg: elements["aware-tree"],
+  onToggle() { resetAllViewports(); redrawCanvas(); },
+  geometry: () => [session.index, visibleNodes, getViewport(elements["aware-tree"])],
+  capture: intent => captureTask(intent, intent),
+  apply: applyEntry,
+  reset: () => elements["reset-layout"].click()
+});
+
+function runTask({ mode = state.mode, autoCompare = false, paths, patternOptions } = {}, entry = null) {
+  if (!entry) {
+    entry = captureTask({ mode, autoCompare, paths, patternOptions, roots: [...state.compareRoots] });
+    sketch.record(entry);
+  }
   const task = { mode, rootIds: [...state.compareRoots], paths, autoCompare, ...patternOptions,
     fitContours: document.getElementById("fit-contours").checked };
   const currentFrame = captureCurrentFrame();
   const before = session.target;
-  const nextAware = updateIncrementalLayoutSession(session, task);
+  if (entry.solution) Object.assign(session, entry.solution.end);
+  else {
+    const result = updateIncrementalLayoutSession(session, task);
+    const { target, policy, revision, lastTask, lastResult } = session;
+    entry.solution = { result, end: { target, policy, revision, lastTask, lastResult } };
+  }
+  const nextAware = entry.solution.result;
   latestAware = nextAware;
   hideLayoutStages();
   const report = nextAware.aware.report;
@@ -1075,6 +1142,11 @@ function runTask({ mode = state.mode, autoCompare = false, paths, patternOptions
   }
   if (nextAware.task.pattern) {
     patternHighlight = patternControls.show(nextAware.task.pattern, session.index);
+    if (patternOptions?.memberIds) {
+      for (const id of patternOptions.memberIds) {
+        if (!patternHighlight.nodeClasses.has(id)) patternHighlight.nodeClasses.set(id,"selected");
+      }
+    }
   }
   const compare = mode === "compare" ? nextAware.task.compare : null;
   const nested = compare?.overlap;
@@ -1131,6 +1203,7 @@ for (const mode of Object.values(taskModes)) {
   button.dataset.mode = mode.id;
   button.textContent = mode.id === "compare" ? "选择比较子树" : mode.label;
   button.addEventListener("click", () => {
+    sketch.setEnabled(false);
     const changed = mode.id !== state.mode;
     if (changed) clearComparison();
     state.mode = mode.id;
@@ -1158,6 +1231,8 @@ choices(
   state.datasetId
 );
 elements["dataset-select"].addEventListener("change", () => {
+  sketch.clearDataset();
+  state.mode = "overview";
   state.datasetId = elements["dataset-select"].value;
   resetSession();
   loadNodeChoices();

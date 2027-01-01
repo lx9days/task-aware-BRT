@@ -1,6 +1,6 @@
 // Conservative screen-space bands. Include the entire sloping edge segment
 // intersecting each band and round outwards for stroke thickness.
-const band = 3;
+export const band = 3;
 export function profile(group, scale) {
   const rows = new Map();
   const x = p => (p.x-group.root.x)*scale;

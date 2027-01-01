@@ -140,6 +140,13 @@ export function createPathControls({ fillChoices, onEdit, onRun, onClear, onStar
       renderRows();
       refresh();
     },
+    setPaths(pairs) {
+      paths = pairs.map(pair => [...pair]);
+      requestedSlot = null;
+      submitted = true;
+      renderRows();
+      refresh();
+    },
     pick(id) {
       let { slot } = selection();
       if (!slot) {

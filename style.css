@@ -477,3 +477,33 @@ body { font-family: system-ui, "Microsoft YaHei", sans-serif; }
 
 /* Paint the focus sheen inside the semantic circle and let clicks reach it. */
 .tree-node > .focus-glaze { pointer-events: none; stroke: none; }
+
+.sketch-bar { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+.sketch-bar button { font:inherit; font-size:13px; font-weight:600; background:white; border:1px solid #ccd6da; padding:7px 11px; border-radius:6px; cursor:pointer; }
+.sketch-bar button[aria-pressed="true"] { background:#155f5c; color:white; border-color:#155f5c; }
+.sketch-bar button:disabled { color:#949fa5; cursor:default; }
+.sketch-bar button:not(:disabled):hover { border-color:#155f5c; box-shadow:0 0 0 1px #155f5c; }
+#history-undo { margin-left:auto; }
+#sketch-help, .canvas-guide, #sketch-status { margin:8px 0; font-size:13px; color:#51626a; line-height:1.65; }
+#sketch-status { color:#125c58; background:#edf7f4; padding:6px 10px; border-radius:5px; }
+#sketch-status { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.sketch-mode #sketch-status:empty::before { content:"在画布上直接绘制 · 空格拖动平移 · 双击空白还原"; }
+body:not(.sketch-mode) :is(#sketch-help,#sketch-status,#sketch-new,#sketch-switch),
+.sketch-mode :is(#task-buttons,#compare-controls,#focus-pick),
+.sketch-mode #path-controls > :not(#path-result),
+.sketch-mode #pattern-controls > :not(#pattern-result) { display:none; }
+.sketch-mode #aware-tree:not(.is-panning) { cursor:crosshair; user-select:none; }
+.sketch-mode #aware-tree.space-pan { cursor:grab; }
+.sketch-overlay { pointer-events:none; fill:none; stroke:#007c74; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+.sketch-outline { fill:rgb(26 158 138 / 14%); stroke-width:1.5; }
+.sketch-ink { stroke-dasharray:5 4; }
+.sketch-route { stroke-width:5; opacity:.68; }
+.sketch-mode .tree-card > #aware-description { min-height:0; margin:6px 0; }
+.sketch-mode .tree-card { display:flex; flex-direction:column; }
+.sketch-mode .tree-card > #aware-tree { order:1; flex:none; }
+.sketch-mode .tree-card > :is(.focus-tools,#aware-description,#tree-legend,.metrics) { order:2; margin-top:10px; }
+.sketch-mode #aware-tree { height:clamp(440px,calc(100vh - 305px),850px); min-height:440px; }
+.sketch-mode #aware-tree .edge { vector-effect:non-scaling-stroke; }
+.sketch-mode #aware-tree .edge[class="edge"] { stroke-width:1.1; }
+.sketch-mode #aware-tree .tree-node > circle:first-child { vector-effect:non-scaling-stroke; stroke-width:1.4; }
+.sketch-mode #aware-tree .tree-node.selected > circle:first-child { stroke-width:2.4; }
